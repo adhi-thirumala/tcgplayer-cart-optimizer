@@ -75,6 +75,22 @@ printing, collectorNumber, rarity`.
 price, quantity, condition, printing, language, directSeller`. Common cards have thousands of
 listings; 16 concurrent requests fetched ~780 pages in ~25 s without rate limiting.
 
+Paging with `from` is not reliable: listings that tie on the sort key come back in a different
+order on every request, so reading all pages repeats some listings and skips others (all pages of
+a common card's 3514 listings held only ~3200 distinct `listingId`s, sequential or concurrent). No sort
+field is a stable tiebreaker (`price` is not strictly by price; `listingId` returns 500). What
+does work, and what `fetchListings` uses to read every listing in slices of at most 50:
+
+- `range.price: { gte, lte }` filters by price (indexed as float32: `0.2` is `0.20000000298…`, so
+  bound whole cents at half cents). `gte: 0` matches nothing and `gt` is ignored.
+- `term.sellerKey: [...]` limits to those sellers; `exclude.sellerKey: [...]` drops them.
+- `aggregations: ["price"]` returns the 100 commonest prices with counts in
+  `results[0].aggregations.price[]` (`{ value, count }`); `["sellerKey"]` the 1000 sellers with
+  the most listings. Both respect the filters.
+
+Under concurrent load about 1 in 60 listing requests answers 200 with `totalResults: 0` and no
+results; `fetchListings` retries any page shorter than it should be.
+
 ## Seller shipping rules
 
 `POST https://mpapi.tcgplayer.com/v2/seller/shippinginfo?countryCode=US`
