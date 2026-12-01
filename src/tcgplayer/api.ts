@@ -171,7 +171,15 @@ export const fetchSellers = Effect.fn('fetchSellers')(function* (sellerIds: read
 
 const RawCart = Schema.Struct({
   cartItems: Schema.Array(
-    Schema.Struct({ sku: Sku, quantity: Schema.Int, currentPrice: Schema.Number, sellerId: SellerId, sellerKey: SellerKey }),
+    Schema.Struct({
+      sku: Sku,
+      /** What the cart can hold now; 0 for a listing TCGplayer's cart page moves to saved-for-later. */
+      resultingQuantity: Schema.Int,
+      currentPrice: Schema.Number,
+      sellerId: SellerId,
+      sellerKey: SellerKey,
+      isDirect: Schema.Boolean,
+    }),
   ),
 });
 const RawSkuProduct = Schema.Struct({ sku: Sku, productId: ProductId, printing: Schema.String });
@@ -179,11 +187,12 @@ const RawSkuProduct = Schema.Struct({ sku: Sku, productId: ProductId, printing: 
 export const readCart = Effect.gen(function* () {
   const http = yield* TcgHttp;
   const key = yield* cartKey;
-  const { cartItems } = yield* http.first(
+  const { cartItems: allItems } = yield* http.first(
     'cart',
     HttpClientRequest.post(`${GATEWAY}/cart/${key}/validatecart?validateForCheckout=false&countryCode=${COUNTRY}`),
     RawCart,
   );
+  const cartItems = allItems.filter((i) => i.resultingQuantity > 0);
   if (cartItems.length === 0) return [];
   const skus = yield* http.first(
     'cart products',
@@ -198,8 +207,9 @@ export const readCart = Effect.gen(function* () {
           productId: product.productId,
           sellerId: item.sellerId,
           printing: product.printing,
-          quantity: item.quantity,
+          quantity: item.resultingQuantity,
           price: item.currentPrice,
+          direct: item.isDirect,
         })
       : Effect.fail(new TcgError({ message: `TCGplayer cart products failed: no product for SKU ${item.sku}` }));
   });
@@ -212,40 +222,67 @@ export const clearCart = Effect.gen(function* () {
 }).pipe(Effect.withSpan('clearCart'));
 
 const RawAddResult = Schema.Struct({ itemQuantityInCart: Schema.Int, currentPrice: Schema.Number, status: Schema.Int });
+/** `listo/add` reports no status: a result without errors is a success. */
+const RawCustomAddResult = Schema.Struct({ itemQuantityInCart: Schema.Int, currentItemPrice: Schema.Number });
 
 export const addToCart = Effect.fn('addToCart')(function* (items: readonly CartAddRequest[], report: Report) {
   const http = yield* TcgHttp;
   const key = yield* cartKey;
+  // Custom listings (a seller's own photos and title) have their own endpoint; `item/add` answers ProductNotFound for them.
+  const send = (request: CartAddRequest) =>
+    request.customListingKey === null
+      ? http
+          .envelope(
+            'add to cart',
+            post(`${GATEWAY}/cart/${key}/item/add`, {
+              sku: request.sku,
+              sellerKey: request.sellerKey,
+              channelId: 0,
+              requestedQuantity: request.quantity,
+              price: request.price,
+              isDirect: request.direct,
+              countryCode: COUNTRY,
+            }),
+            RawAddResult,
+          )
+          .pipe(Effect.map(({ errors, results }) => ({ errors, result: results?.[0] })))
+      : http
+          .envelope(
+            'add to cart',
+            post(`${GATEWAY}/cart/${key}/listo/add`, {
+              sku: request.sku,
+              customListingKey: request.customListingKey,
+              sellerId: request.sellerId,
+              channelId: 0,
+              quantityToBuy: request.quantity,
+              priceAtAdd: request.price,
+              isDirect: request.direct,
+              countryCode: COUNTRY,
+            }),
+            RawCustomAddResult,
+          )
+          .pipe(
+            Effect.map(({ errors, results }) => {
+              const raw = results?.[0];
+              return { errors, result: raw && { itemQuantityInCart: raw.itemQuantityInCart, currentPrice: raw.currentItemPrice, status: 0 } };
+            }),
+          );
+
   const addOne = (request: CartAddRequest) =>
-    http
-      .envelope(
-        'add to cart',
-        post(`${GATEWAY}/cart/${key}/item/add`, {
-          sku: request.sku,
-          sellerKey: request.sellerKey,
-          channelId: 0,
-          requestedQuantity: request.quantity,
-          price: request.price,
-          isDirect: false,
-          countryCode: COUNTRY,
-        }),
-        RawAddResult,
-      )
-      .pipe(
-        Effect.map(({ errors, results }): CartAddResult => {
-          const result = results?.[0];
-          const reason = envelopeErrors(errors) ?? (result?.status === 0 ? null : `status ${result?.status ?? 'missing'}`);
-          return reason === null && result
-            ? {
-                _tag: 'Added',
-                request,
-                quantityInCart: result.itemQuantityInCart,
-                currentPrice: result.currentPrice > 0 ? result.currentPrice : request.price,
-              }
-            : { _tag: 'Rejected', request, reason: reason ?? 'no result' };
-        }),
-        Effect.catch((error) => Effect.succeed<CartAddResult>({ _tag: 'Rejected', request, reason: error.message })),
-      );
+    send(request).pipe(
+      Effect.map(({ errors, result }): CartAddResult => {
+        const reason = envelopeErrors(errors) ?? (result?.status === 0 ? null : `status ${result?.status ?? 'missing'}`);
+        return reason === null && result
+          ? {
+              _tag: 'Added',
+              request,
+              quantityInCart: result.itemQuantityInCart,
+              currentPrice: result.currentPrice > 0 ? result.currentPrice : request.price,
+            }
+          : { _tag: 'Rejected', request, reason: reason ?? 'no result' };
+      }),
+      Effect.catch((error) => Effect.succeed<CartAddResult>({ _tag: 'Rejected', request, reason: error.message })),
+    );
 
   yield* report({ _tag: 'Progress', phase: 'cart', done: 0, total: items.length });
   // One at a time: concurrent adds to one cart race on TCGplayer's side.

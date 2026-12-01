@@ -1,10 +1,11 @@
 import { useState, useSyncExternalStore } from 'react';
-import type { Plan } from '@/core/domain';
+import { type Plan, packageOf } from '@/core/domain';
 import type { CartCost } from '@/solver';
 import { ErrorNotice, ProgressPanel } from './App';
 import { money } from './format';
 import { type Session, type State, requirementQuantity } from './machine';
 import type { Optimizer } from './optimizer';
+import { TimedOutNotice } from './PlanView';
 import { TabPicker } from './TabPicker';
 
 /** The full page attaches to the same background run, so it opens on the current plan. */
@@ -14,13 +15,13 @@ async function openFullPage() {
   window.close();
 }
 
-function CartLine({ session, onReload }: { session: Session; onReload?: () => void }) {
+function CartLine({ session, onReload, showCost = true }: { session: Session; onReload?: () => void; showCost?: boolean }) {
   const copies = session.cart.reduce((n, l) => n + l.quantity, 0);
-  const sellers = new Set(session.cart.map((l) => l.sellerId)).size;
+  const packages = new Set(session.cart.map(packageOf)).size;
   return (
     <p className="muted cart-line">
-      {copies} {copies === 1 ? 'card' : 'cards'} · {sellers} {sellers === 1 ? 'seller' : 'sellers'}
-      {session.cost && (
+      {copies} {copies === 1 ? 'card' : 'cards'} · {packages} {packages === 1 ? 'package' : 'packages'}
+      {showCost && session.cost && (
         <>
           {' '}
           · <strong>{money(session.cost.total)}</strong> now
@@ -39,7 +40,7 @@ function CartLine({ session, onReload }: { session: Session; onReload?: () => vo
   );
 }
 
-function Savings({ plan, current, sellers }: { plan: Plan; current: CartCost | null; sellers: number }) {
+function Savings({ plan, current, packages }: { plan: Plan; current: CartCost | null; packages: number }) {
   const savings = current ? current.total - plan.total : null;
   return (
     <section className="savings" aria-live="polite">
@@ -64,7 +65,7 @@ function Savings({ plan, current, sellers }: { plan: Plan; current: CartCost | n
             {money(current.total)} → <strong>{money(plan.total)}</strong> ·{' '}
           </>
         )}
-        {sellers} {sellers === 1 ? 'seller' : 'sellers'} → {plan.orders.length} {plan.orders.length === 1 ? 'package' : 'packages'}
+        {packages} → {plan.orders.length} {plan.orders.length === 1 ? 'package' : 'packages'}
       </p>
     </section>
   );
@@ -75,16 +76,16 @@ function PlanResult({ plan, session, optimizer }: { plan: Plan; session: Session
   const missing = plan.shortfall.reduce((n, s) => n + s.missing, 0);
   return (
     <>
-      <Savings plan={plan} current={session.cost} sellers={new Set(session.cart.map((l) => l.sellerId)).size} />
-      {plan.status === 'feasible' && <p className="notice">Solver timed out; best plan found, not a proven optimum.</p>}
+      <Savings plan={plan} current={session.cost} packages={new Set(session.cart.map(packageOf)).size} />
+      {plan.status === 'feasible' && <TimedOutNotice session={session} optimizer={optimizer} busy={false} />}
       {missing > 0 && (
         <p className="notice warn" role="alert">
-          {missing} {missing === 1 ? 'card is' : 'cards are'} out of stock under your options. See the full page.
+          {missing} {missing === 1 ? 'card' : 'cards'} out of stock under your options.
         </p>
       )}
       {confirming ? (
         <div className="notice confirm-inline" role="alertdialog" aria-labelledby="confirm-text">
-          <p id="confirm-text">Remove everything in your TCGplayer cart and add these packages? Saved-for-later items stay.</p>
+          <p id="confirm-text">Replace everything in your TCGplayer cart? Saved-for-later stays.</p>
           <div className="actions">
             <button type="button" autoFocus onClick={() => setConfirming(false)}>
               Cancel
@@ -129,7 +130,7 @@ function Body({ state, optimizer }: { state: State; optimizer: Optimizer }) {
       if (session.cart.length === 0) {
         return (
           <>
-            <p>Your TCGplayer cart is empty. Add the cards you want, then reload.</p>
+            <p>Your TCGplayer cart is empty.</p>
             <button type="button" onClick={optimizer.reloadCart}>
               Reload cart
             </button>
@@ -140,7 +141,7 @@ function Body({ state, optimizer }: { state: State; optimizer: Optimizer }) {
       return (
         <>
           {state.error && <ErrorNotice error={state.error} onDismiss={optimizer.dismissError} />}
-          <CartLine session={session} onReload={optimizer.reloadCart} />
+          <CartLine session={session} onReload={optimizer.reloadCart} showCost={state._tag !== 'Planned'} />
           {state._tag === 'Planned' ? (
             <PlanResult plan={state.plan} session={session} optimizer={optimizer} />
           ) : (
@@ -155,29 +156,23 @@ function Body({ state, optimizer }: { state: State; optimizer: Optimizer }) {
       return (
         <>
           <CartLine session={state.session} />
-          <ProgressPanel title="Optimizing" progress={state.progress} onCancel={optimizer.cancel} />
-          <p className="muted">You can close this popup; the result will be here when you reopen it.</p>
+          <ProgressPanel title="Optimizing" progress={state.progress} onCancel={optimizer.cancel} onUseBest={optimizer.useBestPlan} />
         </>
       );
     case 'Applying':
-      return (
-        <>
-          <ProgressPanel title="Updating your cart" progress={state.progress} />
-          <p className="muted">You can close this popup; the update keeps running.</p>
-        </>
-      );
+      return <ProgressPanel title="Updating your cart" progress={state.progress} />;
     case 'Applied': {
       const failed = state.results.filter((r) => r._tag === 'Rejected' || r.quantityInCart < r.request.quantity).length;
       return (
         <>
           <section className="savings" role="status">
             <p className="savings-label">Cart updated</p>
-            {state.cost && <p className="savings-amount">{money(state.cost.total)}</p>}
-            <p className="muted">Planned {money(state.plan.total)}</p>
+            <p className="savings-amount">{money(state.cost?.total ?? state.plan.total)}</p>
+            {state.cost && <p className="muted">Planned {money(state.plan.total)}</p>}
           </section>
           {failed > 0 && (
             <p className="notice warn">
-              {failed} of {state.results.length} items could not be added in full; a listing sold or changed. Optimize again to fill the gap.
+              {failed} of {state.results.length} items couldn’t be added in full.
             </p>
           )}
           <button type="button" className="primary big" onClick={optimizer.showCart}>
@@ -203,9 +198,6 @@ export function Popup({ optimizer }: { optimizer: Optimizer }) {
         </button>
       </header>
       <Body state={state} optimizer={optimizer} />
-      {state._tag !== 'ChoosingTab' && state._tag !== 'Connecting' && (
-        <p className="muted popup-foot">Quantities, printings, seller filters and the per-seller breakdown are on the full page.</p>
-      )}
     </main>
   );
 }

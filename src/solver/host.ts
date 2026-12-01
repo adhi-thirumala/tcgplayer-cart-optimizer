@@ -1,7 +1,6 @@
 import { Effect } from 'effect';
 import type { Plan, SolveInput } from '@/core/domain';
-import { SolverError } from './solve';
-import type { WorkerResponse } from './solver.worker';
+import { type SolveEvent, SolverError, handleResponse } from './solve';
 
 /**
  * The background cannot start the solver worker itself: Chrome's service
@@ -40,14 +39,12 @@ const closeHost = Effect.tryPromise(async () => {
 }).pipe(Effect.ignore);
 
 /** Background side. Interruption disconnects the port, which stops the solve, and closes the host. */
-export const solveInHost = (input: SolveInput) =>
+export const solveInHost = (input: SolveInput, onEvent: (event: SolveEvent) => void) =>
   Effect.acquireUseRelease(
     openHost.pipe(Effect.map(() => browser.runtime.connect({ name: SOLVER_PORT }))),
     (port) =>
       Effect.callback<Plan, SolverError>((resume) => {
-        port.onMessage.addListener((response: WorkerResponse) =>
-          resume(response._tag === 'Solved' ? Effect.succeed(response.plan) : Effect.fail(new SolverError({ message: response.message }))),
-        );
+        port.onMessage.addListener(handleResponse(onEvent, resume));
         port.onDisconnect.addListener(() => resume(Effect.fail(new SolverError({ message: 'The solver page closed before it finished.' }))));
         port.postMessage(input);
       }),

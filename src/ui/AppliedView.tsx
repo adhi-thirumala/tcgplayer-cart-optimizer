@@ -4,7 +4,8 @@ import { money } from './format';
 import type { Session } from './machine';
 import type { Optimizer } from './optimizer';
 
-const keyOf = (request: CartAddRequest) => `${request.sku}:${request.sellerKey}`;
+const keyOf = (request: Pick<CartAddRequest, 'sku' | 'sellerKey' | 'customListingKey'>) =>
+  `${request.sku}:${request.sellerKey}:${request.customListingKey ?? ''}`;
 
 export function AppliedView({
   plan,
@@ -48,7 +49,6 @@ export function AppliedView({
               </li>
             ))}
           </ul>
-          A listing sold or changed since prices were fetched. Optimize again to fill the gap.
         </div>
       )}
       {repriced.length > 0 && (

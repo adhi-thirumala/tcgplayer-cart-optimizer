@@ -47,6 +47,10 @@ export const RawListing = Schema.Struct({
   quantity: Schema.Int,
   condition: ConditionLabel,
   printing: Schema.String,
+  directListing: Schema.optional(Schema.Boolean),
+  directInventory: Schema.optional(Schema.Int),
+  listingType: Schema.optional(Schema.String),
+  customData: Schema.optional(Schema.NullOr(Schema.Struct({ linkId: Schema.optional(Schema.NullOr(Schema.String)) }))),
 });
 
 const RawShippingOption = Schema.Struct({
@@ -111,6 +115,12 @@ function textList(value: unknown): string[] {
   return Array.isArray(value) ? value.flatMap((v) => text(v) ?? []) : [];
 }
 
+/** Some printings spell a missing weakness or resistance "None"; others leave the field empty. */
+function stat(value: unknown): string | null {
+  const t = text(value);
+  return t === null || /^none$/i.test(t) ? null : t;
+}
+
 /** TCGplayer's `customAttributes` are loosely typed and vary by card type, so each field is read leniently. */
 export function cardTextOf(attributes: { readonly [key: string]: unknown } | null | undefined): CardText {
   const a = attributes ?? {};
@@ -121,8 +131,8 @@ export function cardTextOf(attributes: { readonly [key: string]: unknown } | nul
     energyType: textList(a.energyType),
     rulesText: typeof a.description === 'string' ? plainText(a.description) : '',
     attacks: [a.attack1, a.attack2, a.attack3, a.attack4].flatMap((v) => text(v) ?? []),
-    weakness: text(a.weakness),
-    resistance: text(a.resistance),
+    weakness: stat(a.weakness),
+    resistance: stat(a.resistance),
     retreatCost: text(a.retreatCost),
   };
 }
@@ -142,6 +152,7 @@ export function toProduct(raw: typeof RawProduct.Type): Product {
 }
 
 export function toListing(raw: typeof RawListing.Type): Listing {
+  const directStock = raw.directListing ? (raw.directInventory ?? 0) : 0;
   return {
     listingId: raw.listingId,
     productId: raw.productId,
@@ -153,6 +164,9 @@ export function toListing(raw: typeof RawListing.Type): Listing {
     quantity: raw.quantity,
     condition: raw.condition,
     printing: raw.printing,
+    direct: directStock > 0,
+    directStock,
+    customListingKey: raw.listingType === 'custom' ? (raw.customData?.linkId ?? null) : null,
   };
 }
 

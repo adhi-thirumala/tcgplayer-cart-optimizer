@@ -4,6 +4,7 @@ import highsLoader from 'highs';
 import {
   type CartLine,
   DEFAULT_SOLVE_OPTIONS,
+  DIRECT_SELLER,
   type Listing,
   ProductId,
   type Requirement,
@@ -13,8 +14,8 @@ import {
   Sku,
   type SolveOptions,
 } from '@/core/domain';
-import { evaluateCart, planToCartAdds } from './model';
-import { solveWith } from './solve';
+import { evaluateCart, planToCartAdds, shippingFor } from './model';
+import { type SolveEvent, solveWith } from './solve';
 
 const highs = await highsLoader();
 
@@ -31,6 +32,9 @@ function listing(sellerId: number, productId: number, price: number, quantity = 
     quantity,
     condition: 'Near Mint',
     printing: 'Normal',
+    direct: false,
+    directStock: 0,
+    customListingKey: null,
     ...extra,
   };
 }
@@ -49,7 +53,7 @@ function req(id: string, quantity: number, [first, ...rest]: [number, ...number[
   return { id, label: id, quantity, candidates: [ProductId.make(first), ...rest.map((p) => ProductId.make(p))], pinned: false };
 }
 function solve(requirements: Requirement[], listings: Listing[], sellers: Seller[], options: Partial<SolveOptions> = {}) {
-  return solveWith(highs, { requirements, listings, sellers, options: { ...DEFAULT_SOLVE_OPTIONS, ...options }, timeLimitSec: 30 });
+  return solveWith(highs, { requirements, listings, sellers, options: { ...DEFAULT_SOLVE_OPTIONS, timeLimitSec: 30, ...options } });
 }
 
 describe('solveWith', () => {
@@ -94,6 +98,19 @@ describe('solveWith', () => {
         [2, 1],
       ]);
       expect(plan.total).toBe(2 * 2 + 1.49 + 2.5 + 1.49);
+    }),
+  );
+
+  it.effect('resumes from a start plan, which HiGHS accepts before searching', () =>
+    Effect.gen(function* () {
+      const requirements = [req('a', 1, [1]), req('b', 1, [2])];
+      const listings = [listing(1, 1, 2.6), listing(1, 2, 2.5), listing(2, 1, 2.0), listing(3, 2, 2.0)];
+      const sellers = [seller(1), seller(2), seller(3)];
+      const start = yield* solve(requirements, listings, sellers);
+      // With no time to search, the only plan HiGHS can return is the start.
+      const resumed = yield* solveWith(highs, { requirements, listings, sellers, options: { ...DEFAULT_SOLVE_OPTIONS, timeLimitSec: 0 }, start });
+      expect(resumed.total).toBe(start.total);
+      expect(resumed.orders.map((o) => o.seller.sellerId)).toEqual([1]);
     }),
   );
 
@@ -163,15 +180,253 @@ describe('solveWith', () => {
       expect(error.message).toMatch(/more than one/);
     }),
   );
+
+  it.effect('ships Direct listings from different sellers as one package under Direct’s rule', () =>
+    Effect.gen(function* () {
+      // Direct: 30 + 25 reaches $50, so shipping is free: 55.
+      // Marketplace: 29 + 24 + 1.49 + 1.49 = 55.98.
+      const flat = { shipping: { _tag: 'Flat', price: 1.49 } } as const;
+      const direct = { direct: true, directStock: 5 };
+      const plan = yield* solve(
+        [req('a', 1, [1]), req('b', 1, [2])],
+        [listing(1, 1, 30, 1, direct), listing(2, 2, 25, 1, direct), listing(3, 1, 29), listing(4, 2, 24)],
+        [seller(3, flat), seller(4, flat)],
+      );
+      expect(plan.orders.map((o) => o.seller.sellerId)).toEqual([DIRECT_SELLER.sellerId]);
+      expect(plan.total).toBe(55);
+      expect(planToCartAdds(plan).map((a) => [a.sellerKey, a.direct])).toEqual([
+        ['k1', true],
+        ['k2', true],
+      ]);
+    }),
+  );
+
+  it.effect('buys no more Direct copies of a SKU than Direct holds, across sellers', () =>
+    Effect.gen(function* () {
+      const direct = { direct: true, directStock: 2 };
+      const plan = yield* solve([req('a', 3, [1])], [listing(1, 1, 0.4, 2, direct), listing(2, 1, 0.4, 2, direct)], []);
+      expect(plan.orders.flatMap((o) => o.items).reduce((n, i) => n + i.quantity, 0)).toBe(2);
+      expect(plan.shortfall).toEqual([{ requirementId: 'a', missing: 1 }]);
+    }),
+  );
+
+  it.effect('minimizes shortfall then cost when maxPackages prevents full coverage', () =>
+    Effect.gen(function* () {
+      // Seller 1 has 1 copy of a ($1); Seller 2 has 2 copies of b ($2 each). With maxPackages=1, buying 2 copies from Seller 2 beats 1 from Seller 1.
+      const plan = yield* solve(
+        [req('a', 1, [1]), req('b', 2, [2])],
+        [listing(1, 1, 1, 1), listing(2, 2, 2, 2)],
+        [seller(1), seller(2)],
+        { maxPackages: 1 },
+      );
+      expect(plan.status).toBe('optimal');
+      expect(plan.orders.map((o) => o.seller.sellerId)).toEqual([2]);
+      expect(plan.shortfall).toEqual([{ requirementId: 'a', missing: 1 }]);
+      expect(plan.total).toBe(5.49);
+    }),
+  );
+
+  it.effect('returns pure shortfall when no allowed listings exist or maxPackages is 0', () =>
+    Effect.gen(function* () {
+      const emptySupply = yield* solve([req('a', 2, [1])], [], []);
+      expect(emptySupply.status).toBe('optimal');
+      expect(emptySupply.orders).toEqual([]);
+      expect(emptySupply.shortfall).toEqual([{ requirementId: 'a', missing: 2 }]);
+
+      const zeroPkgs = yield* solve([req('a', 2, [1])], [listing(1, 1, 1, 2)], [seller(1)], { maxPackages: 0 });
+      expect(zeroPkgs.status).toBe('optimal');
+      expect(zeroPkgs.orders).toEqual([]);
+      expect(zeroPkgs.shortfall).toEqual([{ requirementId: 'a', missing: 2 }]);
+    }),
+  );
+
+  it.effect('emits progress and incumbent events during solving', () =>
+    Effect.gen(function* () {
+      const events: SolveEvent[] = [];
+      const plan = yield* solveWith(
+        highs,
+        {
+          requirements: [req('a', 1, [1]), req('b', 1, [2])],
+          listings: [listing(1, 1, 2.6), listing(1, 2, 2.5), listing(2, 1, 2.0), listing(3, 2, 2.0)],
+          sellers: [seller(1), seller(2), seller(3)],
+          options: { ...DEFAULT_SOLVE_OPTIONS, timeLimitSec: 30 },
+        },
+        (e) => events.push(e),
+      );
+      expect(plan.total).toBe(5.1);
+      expect(events.some((e) => e._tag === 'Incumbent')).toBe(true);
+      expect(events.some((e) => e._tag === 'Solving' && e.floor !== null)).toBe(true);
+    }),
+  );
+
+  it.effect('matches an independent monolithic MILP oracle across 40 randomized instances', () =>
+    Effect.gen(function* () {
+      // Deterministic PRNG so failures are reproducible.
+      let seed = 0x5eed1234;
+      const rand = () => {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        return seed / 4294967296;
+      };
+      const randInt = (lo: number, hi: number) => lo + Math.floor(rand() * (hi - lo + 1));
+
+      // Independent brute-force monolithic MILP in CPLEX LP format (no reductions, no DW).
+      const solveOracle = (
+        requirements: Requirement[],
+        listings: Listing[],
+        sellers: Seller[],
+        maxPackages: number | null,
+      ): { total: number; missing: number } => {
+        const reqOfPid = new Map<number, number>();
+        requirements.forEach((r, k) => r.candidates.forEach((p) => reqOfPid.set(p, k)));
+        const sellerMap = new Map<SellerId, Seller>(sellers.map((s) => [s.sellerId, s]));
+        sellerMap.set(DIRECT_SELLER.sellerId, DIRECT_SELLER);
+        const activeSellers = new Map<SellerId, Seller>();
+        const activeListings: Array<{ l: Listing; k: number; sid: SellerId }> = [];
+        for (const l of listings) {
+          const k = reqOfPid.get(l.productId);
+          if (k === undefined) continue;
+          const sid = l.direct ? DIRECT_SELLER.sellerId : l.sellerId;
+          const s = sellerMap.get(sid);
+          if (!s) continue;
+          activeSellers.set(sid, s);
+          activeListings.push({ l, k, sid });
+        }
+        const sList = [...activeSellers.values()];
+        const sIdx = new Map(sList.map((s, j) => [s.sellerId, j]));
+        const PEN = 10000;
+        const objTerms: string[] = [];
+        const rows: string[] = [];
+        const bounds: string[] = [];
+        const gens: string[] = [];
+        const bins: string[] = [];
+        const byReq: string[][] = requirements.map(() => []);
+        const bySeller: string[][] = sList.map(() => []);
+        const directSkuListings = new Map<number, Array<{ i: number; stock: number }>>();
+
+        activeListings.forEach(({ l, k, sid }, i) => {
+          const j = sIdx.get(sid)!;
+          const cap = Math.min(l.quantity, requirements[k]!.quantity);
+          objTerms.push(`+ ${l.price} x${i}`);
+          byReq[k]!.push(`+ x${i}`);
+          bySeller[j]!.push(`+ ${l.price} x${i}`);
+          rows.push(` link${i}: x${i} - ${cap} y${j} <= 0`);
+          bounds.push(` 0 <= x${i} <= ${cap}`);
+          gens.push(`x${i}`);
+          if (l.direct) {
+            let arr = directSkuListings.get(l.sku);
+            if (!arr) directSkuListings.set(l.sku, (arr = []));
+            arr.push({ i, stock: l.directStock });
+          }
+        });
+        let dsIdx = 0;
+        for (const arr of directSkuListings.values()) {
+          rows.push(` dsku${dsIdx++}: ${arr.map((a) => `+ x${a.i}`).join(' ')} <= ${arr[0]!.stock}`);
+        }
+        sList.forEach((s, j) => {
+          const under = s.shipping._tag === 'Flat' ? s.shipping.price : s.shipping.under;
+          objTerms.push(`+ ${under} y${j}`);
+          bins.push(`y${j}`);
+          if (s.shipping._tag === 'Threshold') {
+            objTerms.push(`- ${Number((s.shipping.under - s.shipping.over).toFixed(6))} z${j}`);
+            bins.push(`z${j}`);
+            rows.push(` free${j}: ${bySeller[j]!.join(' ')} - ${s.shipping.threshold} z${j} >= 0`);
+            rows.push(` ship${j}: z${j} - y${j} <= 0`);
+          }
+        });
+        requirements.forEach((r, k) => {
+          objTerms.push(`+ ${PEN} m${k}`);
+          gens.push(`m${k}`);
+          rows.push(` need${k}: ${[...byReq[k]!, `+ m${k}`].join(' ')} = ${r.quantity}`);
+        });
+        if (maxPackages !== null && sList.length > 0) {
+          rows.push(` pkgs: ${sList.map((_, j) => `+ y${j}`).join(' ')} <= ${maxPackages}`);
+        }
+        const lp = ['Minimize', ` obj: ${objTerms.join(' ')}`, 'Subject To', ...rows, 'Bounds', ...bounds, 'General', ` ${gens.join(' ')}`, ...(bins.length ? ['Binary', ` ${bins.join(' ')}`] : []), 'End', ''].join('\n');
+        const res = highs.solve(lp, { output_flag: false, mip_rel_gap: 0, mip_abs_gap: 1e-5 });
+        if (res.Status !== 'Optimal') throw new Error(`Oracle failed: ${res.Status}`);
+        let missing = 0;
+        for (let k = 0; k < requirements.length; k++) missing += Math.round(res.Columns[`m${k}`]?.Primal ?? 0);
+        const total = Math.round((res.ObjectiveValue - missing * PEN) * 100) / 100;
+        return { total, missing };
+      };
+
+      for (let trial = 0; trial < 40; trial++) {
+        const nReqs = randInt(2, 5);
+        const nSellers = randInt(3, 8);
+        const requirements: Requirement[] = [];
+        let pid = 100;
+        for (let k = 0; k < nReqs; k++) {
+          const nCands = randInt(1, 2);
+          const cands: [number, ...number[]] = [pid++];
+          for (let c = 1; c < nCands; c++) cands.push(pid++);
+          requirements.push(req(`r${k}`, randInt(1, 3), cands));
+        }
+
+        const sellers: Seller[] = [];
+        for (let j = 1; j <= nSellers; j++) {
+          const isFlat = rand() < 0.35;
+          const under = [0.99, 1.49, 1.99, 2.99][randInt(0, 3)]!;
+          const over = [0, 0, 0.49][randInt(0, 2)]!;
+          const threshold = [3, 5, 8][randInt(0, 2)]!;
+          sellers.push(
+            seller(j, {
+              shipping: isFlat ? { _tag: 'Flat', price: under } : { _tag: 'Threshold', under, over, threshold },
+            }),
+          );
+        }
+
+        const listings: Listing[] = [];
+        for (let j = 1; j <= nSellers; j++) {
+          for (const r of requirements) {
+            if (rand() < 0.4) continue;
+            const nCopies = randInt(1, 3);
+            for (let c = 0; c < nCopies; c++) {
+              const p = r.candidates[randInt(0, r.candidates.length - 1)]!;
+              const price = Math.round((0.1 + rand() * 4.5) * 100) / 100;
+              listings.push(listing(j, p, price, randInt(1, 3)));
+            }
+          }
+        }
+        // Occasionally add TCGplayer Direct listings too (tests MIP pricer for $50 threshold).
+        if (trial % 4 === 0) {
+          for (const r of requirements) {
+            const p = r.candidates[0]!;
+            listings.push(listing(99, p, Math.round((10 + rand() * 25) * 100) / 100, 2, { direct: true, directStock: 2 }));
+          }
+        }
+
+        const maxPackages = trial % 3 === 0 ? randInt(1, 3) : null;
+        const oracle = solveOracle(requirements, listings, sellers, maxPackages);
+        const plan = yield* solve(requirements, listings, sellers, { maxPackages });
+
+        expect(plan.status).toBe('optimal');
+        const planMissing = plan.shortfall.reduce((s, f) => s + f.missing, 0);
+        expect(planMissing).toBe(oracle.missing);
+        expect(plan.total).toBeCloseTo(oracle.total, 2);
+        if (maxPackages !== null) expect(plan.orders.length).toBeLessThanOrEqual(maxPackages);
+
+        // Verify self-consistency of every order's subtotal and shipping.
+        let checkTotal = 0;
+        for (const o of plan.orders) {
+          const sub = Math.round(o.items.reduce((s, it) => s + it.listing.price * it.quantity, 0) * 100) / 100;
+          expect(o.subtotal).toBe(sub);
+          expect(o.shipping).toBe(shippingFor(o.seller.shipping, sub));
+          checkTotal += o.subtotal + o.shipping;
+        }
+        expect(Math.round(checkTotal * 100) / 100).toBe(plan.total);
+      }
+    }),
+  );
 });
 
 describe('evaluateCart', () => {
-  const line = (sellerId: number, price: number, quantity: number): CartLine => ({
+  const line = (sellerId: number, price: number, quantity: number, direct = false): CartLine => ({
     productId: ProductId.make(1),
     sellerId: SellerId.make(sellerId),
     printing: 'Normal',
     quantity,
     price,
+    direct,
   });
   const sellers = (...list: Seller[]) => new Map(list.map((s) => [s.sellerId, s]));
 
@@ -189,13 +444,21 @@ describe('evaluateCart', () => {
   it('cannot price a cart with a seller that has no shipping rule', () => {
     expect(evaluateCart([line(9, 1, 1)], sellers())).toBeNull();
   });
+
+  it('ships every Direct line in one package under Direct’s rule, not its seller’s', () => {
+    // Sellers 1 and 2 have no shipping rule loaded: Direct lines must not need one.
+    expect(evaluateCart([line(1, 10, 2, true), line(2, 5, 1, true)], sellers())).toEqual({ itemTotal: 25, shippingTotal: 3.99, total: 28.99 });
+    expect(evaluateCart([line(1, 30, 1, true), line(2, 20, 1, true), line(3, 1, 1)], sellers(seller(3)))?.shippingTotal).toBe(1.49);
+  });
 });
 
 describe('planToCartAdds', () => {
   it.effect('merges units of the same SKU from the same seller', () =>
     Effect.gen(function* () {
       const plan = yield* solve([req('a', 3, [1])], [listing(1, 1, 2, 2), listing(1, 1, 2.1, 2)], [seller(1)]);
-      expect(planToCartAdds(plan)).toEqual([{ sku: 10, sellerKey: 'k1', price: 2, quantity: 3 }]);
+      expect(planToCartAdds(plan)).toEqual([
+        { sku: 10, sellerId: 1, sellerKey: 'k1', customListingKey: null, price: 2, quantity: 3, direct: false },
+      ]);
     }),
   );
 });

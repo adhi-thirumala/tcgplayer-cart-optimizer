@@ -1,5 +1,5 @@
-import { useRef } from 'react';
-import type { Plan } from '@/core/domain';
+import { useRef, useState } from 'react';
+import { DIRECT_SELLER, type Plan } from '@/core/domain';
 import type { CartCost } from '@/solver';
 import { money, productUrl, sellerUrl, shippingRule } from './format';
 import type { Session } from './machine';
@@ -33,6 +33,23 @@ function PlanSummary({ plan, current }: { plan: Plan; current: CartCost | null }
   );
 }
 
+/** A plan from a solve that hit its time limit, with a way to keep searching from it. */
+export function TimedOutNotice({ session, optimizer, busy }: { session: Session; optimizer: Optimizer; busy: boolean }) {
+  const [seconds, setSeconds] = useState(session.options.timeLimitSec);
+  return (
+    <div className="notice keep-going" role="status">
+      <p>The solver hit its time limit, so a cheaper plan may exist.</p>
+      <label>
+        Keep going for{' '}
+        <input type="number" min={1} step={10} value={seconds} disabled={busy} onChange={(e) => setSeconds(e.currentTarget.valueAsNumber)} /> s
+      </label>
+      <button type="button" disabled={busy || !(seconds >= 1)} onClick={() => optimizer.keepSolving(seconds)}>
+        Keep going
+      </button>
+    </div>
+  );
+}
+
 export function PlanView({ plan, session, optimizer, busy }: { plan: Plan; session: Session; optimizer: Optimizer; busy: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const labels = new Map(session.catalog.requirements.map((r) => [r.id, r.label]));
@@ -46,11 +63,7 @@ export function PlanView({ plan, session, optimizer, busy }: { plan: Plan; sessi
         </button>
       </div>
       <PlanSummary plan={plan} current={session.cost} />
-      {plan.status === 'feasible' && (
-        <p className="notice" role="status">
-          The solver ran out of time; this is the best plan it found, not a proven optimum.
-        </p>
-      )}
+      {plan.status === 'feasible' && <TimedOutNotice session={session} optimizer={optimizer} busy={busy} />}
       {plan.shortfall.length > 0 && (
         <div className="notice warn" role="alert">
           Not enough stock under your options for:
@@ -61,7 +74,6 @@ export function PlanView({ plan, session, optimizer, busy }: { plan: Plan; sessi
               </li>
             ))}
           </ul>
-          Loosen the seller rating or conditions to cover them.
         </div>
       )}
       <ol className="orders">
@@ -72,10 +84,12 @@ export function PlanView({ plan, session, optimizer, busy }: { plan: Plan; sessi
                 {seller.name}
               </a>
               <span className="muted">
-                {seller.rating === null ? 'unrated' : `${seller.rating}%`} · {seller.sales} sales · {shippingRule(seller.shipping)}
+                {seller.sellerId === DIRECT_SELLER.sellerId
+                  ? `one package · ${shippingRule(seller.shipping)}`
+                  : `${seller.rating === null ? 'unrated' : `${seller.rating}%`} · ${seller.sales} sales · ${shippingRule(seller.shipping)}`}
               </span>
               <button type="button" className="link" disabled={busy} onClick={() => optimizer.excludeSeller(seller)}>
-                Exclude seller
+                {seller.sellerId === DIRECT_SELLER.sellerId ? 'Exclude Direct' : 'Exclude seller'}
               </button>
             </header>
             <table>
@@ -90,6 +104,7 @@ export function PlanView({ plan, session, optimizer, busy }: { plan: Plan; sessi
                       <span className="muted">
                         {' '}
                         · {item.listing.printing} · {item.listing.condition}
+                        {item.listing.direct && ` · from ${item.listing.sellerName}`}
                       </span>
                     </td>
                     <td className="num">{money(item.listing.price)}</td>

@@ -1,5 +1,5 @@
 import { Context, Effect, Layer, Predicate, Schedule, Schema, Semaphore } from 'effect';
-import { FetchHttpClient, HttpClient, type HttpClientRequest, HttpClientResponse } from 'effect/http';
+import { FetchHttpClient, HttpClient, type HttpClientError, type HttpClientRequest, HttpClientResponse } from 'effect/http';
 
 export class TcgError extends Schema.TaggedError<TcgError>()('TcgError', { message: Schema.String }) {}
 
@@ -61,11 +61,17 @@ export class TcgHttp extends Context.Service<
         // TCGplayer's CORS policy rejects the `b3` and `traceparent` headers.
         HttpClient.transformResponse(Effect.provideService(HttpClient.TracerPropagationEnabled, false)),
       );
-      const failed = (endpoint: string) => (cause: { readonly message: string }) =>
-        new TcgError({ message: `TCGplayer ${endpoint} failed: ${cause.message}` });
+      // A rejected status keeps the start of its body: that is where TCGplayer says why.
+      const failed = (endpoint: string) => (cause: HttpClientError.HttpClientError | Schema.SchemaError | { readonly message: string }) => {
+        const message = `TCGplayer ${endpoint} failed: ${cause.message}`;
+        const response = 'reason' in cause && cause.reason._tag === 'StatusCodeError' ? cause.reason.response : undefined;
+        return (response ? response.text.pipe(Effect.map((body) => `${message}: ${body.slice(0, 300)}`), Effect.orElseSucceed(() => message)) : Effect.succeed(message)).pipe(
+          Effect.flatMap((full) => Effect.fail(new TcgError({ message: full }))),
+        );
+      };
 
       const json = <S extends Schema.Top>(endpoint: string, request: HttpClientRequest.HttpClientRequest, schema: S) =>
-        client.execute(request).pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(schema)), Effect.mapError(failed(endpoint)));
+        client.execute(request).pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(schema)), Effect.catch(failed(endpoint)));
 
       const envelope = <S extends Schema.Top>(endpoint: string, request: HttpClientRequest.HttpClientRequest, result: S) =>
         json(endpoint, request, Envelope(result));
@@ -74,14 +80,14 @@ export class TcgHttp extends Context.Service<
         envelope(endpoint, request, result).pipe(
           Effect.flatMap(({ errors, results }) => {
             const reported = envelopeErrors(errors);
-            if (reported) return Effect.fail(failed(endpoint)({ message: reported }));
+            if (reported) return failed(endpoint)({ message: reported });
             const value = results?.[0];
-            return value === undefined ? Effect.fail(failed(endpoint)({ message: 'response had no results' })) : Effect.succeed(value);
+            return value === undefined ? failed(endpoint)({ message: 'response had no results' }) : Effect.succeed(value);
           }),
         );
 
       const send = (endpoint: string, request: HttpClientRequest.HttpClientRequest) =>
-        client.execute(request).pipe(Effect.asVoid, Effect.mapError(failed(endpoint)));
+        client.execute(request).pipe(Effect.asVoid, Effect.catch(failed(endpoint)));
 
       return TcgHttp.of({ json, envelope, first, send });
     }),

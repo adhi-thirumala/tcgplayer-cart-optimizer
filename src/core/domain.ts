@@ -1,4 +1,4 @@
-import { Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 
 export const ProductId = Schema.Int.pipe(Schema.brand('ProductId'));
 export type ProductId = typeof ProductId.Type;
@@ -57,6 +57,12 @@ export const Listing = Schema.Struct({
   quantity: Schema.Int,
   condition: Condition,
   printing: Schema.String,
+  /** TCGplayer Direct fulfils this listing: it ships in the one Direct package at `price` (Direct's $0.40 floor included). */
+  direct: Schema.Boolean,
+  /** Copies of this SKU TCGplayer Direct holds, shared by every Direct listing of it; 0 when not `direct`. */
+  directStock: Schema.Int,
+  /** A custom listing's key (its own photos and title); null for a standard listing. */
+  customListingKey: Schema.NullOr(Schema.String),
 });
 export type Listing = typeof Listing.Type;
 
@@ -79,14 +85,34 @@ export const Seller = Schema.Struct({
 });
 export type Seller = typeof Seller.Type;
 
+/**
+ * TCGplayer Direct as the seller of its package: every Direct item ships
+ * together, free from $50 and $3.99 below (US standard). TCGplayer's own cart
+ * API identifies the Direct package as seller -1.
+ */
+export const DIRECT_SELLER: Seller = {
+  sellerId: SellerId.make(-1),
+  sellerKey: SellerKey.make('direct'),
+  name: 'TCGplayer Direct',
+  rating: null,
+  sales: '',
+  shipping: { _tag: 'Threshold', under: 3.99, over: 0, threshold: 50 },
+};
+
 export const CartLine = Schema.Struct({
   productId: ProductId,
   sellerId: SellerId,
   printing: Schema.String,
   quantity: Schema.Int,
   price: Schema.Number,
+  /** Fulfilled by TCGplayer Direct: shipped in the single Direct package, not by the seller. */
+  direct: Schema.Boolean,
 });
 export type CartLine = typeof CartLine.Type;
+
+/** The seller whose package a cart line or listing ships in: its own, or `DIRECT_SELLER`. */
+export const packageOf = (item: { readonly sellerId: SellerId; readonly direct: boolean }): SellerId =>
+  item.direct ? DIRECT_SELLER.sellerId : item.sellerId;
 
 /** `quantity` copies of any of `candidates`, which play identically. */
 export interface Requirement {
@@ -104,6 +130,8 @@ export const SolveOptions = Schema.Struct({
   conditions: Schema.NonEmptyArray(Condition),
   excludedSellers: Schema.Array(Schema.Struct({ key: SellerKey, name: Schema.String })),
   maxPackages: Schema.NullOr(Schema.Int),
+  /** When the solver stops and returns its best plan so far. Options stored before this existed decode with the default. */
+  timeLimitSec: Schema.Int.pipe(Schema.withDecodingDefaultKey(Effect.succeed(150))),
 });
 export type SolveOptions = typeof SolveOptions.Type;
 
@@ -112,6 +140,7 @@ export const DEFAULT_SOLVE_OPTIONS: SolveOptions = {
   conditions: ['Near Mint'],
   excludedSellers: [],
   maxPackages: null,
+  timeLimitSec: 150,
 };
 
 export interface SolveInput {
@@ -119,7 +148,8 @@ export interface SolveInput {
   readonly listings: readonly Listing[];
   readonly sellers: readonly Seller[];
   readonly options: SolveOptions;
-  readonly timeLimitSec: number;
+  /** A plan to start from, such as the best one an earlier solve found before its time limit. */
+  readonly start?: Plan;
 }
 
 export interface PlanItem {
@@ -153,9 +183,14 @@ export interface Plan {
 
 export const CartAddRequest = Schema.Struct({
   sku: Sku,
+  sellerId: SellerId,
   sellerKey: SellerKey,
+  /** Set for a custom listing, which is added by this key rather than by SKU and seller. */
+  customListingKey: Schema.NullOr(Schema.String),
   price: Schema.Number,
   quantity: Schema.Int,
+  /** Add the listing to the Direct package rather than as a seller order. */
+  direct: Schema.Boolean,
 });
 export type CartAddRequest = typeof CartAddRequest.Type;
 
@@ -176,3 +211,16 @@ export const Progress = Schema.TaggedStruct('Progress', {
   total: Schema.Int,
 });
 export type Progress = typeof Progress.Type;
+
+/** A running solve. The cheapest plan costs between `floor` and `best`; the solve ends when they meet or at the time limit. */
+export interface SolveProgress {
+  readonly _tag: 'Solving';
+  readonly elapsedSec: number;
+  /** Epoch milliseconds when `elapsedSec` was measured, so a page can run the clock on between reports. */
+  readonly reportedAt: number;
+  readonly timeLimitSec: number;
+  /** Cost of the best plan found so far; null before the first one. */
+  readonly best: number | null;
+  /** Proven: no plan costs less. Null until the solver has a bound. */
+  readonly floor: number | null;
+}

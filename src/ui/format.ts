@@ -1,4 +1,4 @@
-import type { ProductId, SellerKey, ShippingRule } from '@/core/domain';
+import { DIRECT_SELLER, type ProductId, type SellerKey, type ShippingRule } from '@/core/domain';
 
 const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 
@@ -16,7 +16,9 @@ export function shippingRule(rule: ShippingRule): string {
 }
 
 export function sellerUrl(sellerKey: SellerKey): string {
-  return `https://www.tcgplayer.com/search/all/product?seller=${encodeURIComponent(sellerKey)}`;
+  return sellerKey === DIRECT_SELLER.sellerKey
+    ? 'https://www.tcgplayer.com/search/all/product?direct=true'
+    : `https://www.tcgplayer.com/search/all/product?seller=${encodeURIComponent(sellerKey)}`;
 }
 
 export function productUrl(productId: ProductId): string {

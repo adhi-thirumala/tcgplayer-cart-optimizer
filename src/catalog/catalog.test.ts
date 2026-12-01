@@ -1,6 +1,7 @@
 import { describe, expect, it } from '@effect/vitest';
 import { Effect } from 'effect';
 import { type CartLine, type Product, ProductId, SellerId } from '@/core/domain';
+import type { DexCard } from '@/tcgdex';
 import { cardTextOf, toProduct } from '@/tcgplayer/mappers';
 import { type CatalogSource, buildRequirements, gameplayKey, isPlayableSingle } from './index';
 
@@ -45,10 +46,44 @@ const catalog: Product[] = [
   product(900001, 'Mystery Promo', 'Miscellaneous Cards & Products', {}),
   product(900002, 'Mystery Promo (Stamped)', 'Miscellaneous Cards & Products', {}),
 ];
-const byId = new Map<number, Product>(catalog.map((p) => [p.productId, p]));
+// Dragapult ex as TCGplayer lists it: its Twilight Masquerade printings carry the
+// Tera rule and misspell "Phantom Dive"; the later reprints omit the rule.
+const dragapult = (number: string, description: string, attack: string) => ({
+  cardType: ['Pokemon'], stage: 'Stage 2', hp: '320', energyType: ['Dragon'], number, description,
+  attack1: '[C] Jet Headbutt (70)', attack2: `[RP] ${attack} (200)<br>Put 6 damage counters on your opponent's Benched Pokémon in any way you like.`,
+  retreatCost: '1',
+});
+const TERA = '<strong>Tera</strong> As long as this Pokémon is on your Bench, prevent all damage done to this Pokémon by attacks.';
+const dragapults: Product[] = [
+  product(550174, 'Dragapult ex - 130/167', 'SV06: Twilight Masquerade', dragapult('130/167', TERA, 'Phantom Drive')),
+  product(550244, 'Dragapult ex - 200/167', 'SV06: Twilight Masquerade', dragapult('200/167', TERA, 'Phantom Drive')),
+  product(619078, 'Dragapult ex - 130/167', 'Prize Pack Series Cards', dragapult('130/167', TERA, 'Phantom Drive')),
+  product(610428, 'Dragapult ex - 073/131', 'SV: Prismatic Evolutions', dragapult('073/131', '', 'Phantom Dive')),
+  product(610520, 'Dragapult ex - 165/131', 'SV: Prismatic Evolutions', dragapult('165/131', '', 'Phantom Dive')),
+  product(675972, 'Dragapult ex', 'ME: Ascended Heroes', dragapult('160/217', '', 'Phantom Dive')),
+  product(664901, 'Dragapult ex - 073/131', 'Jumbo Cards', dragapult('073/131', '', 'Phantom Dive')),
+];
+// TCGdex has the same text for every printing.
+const dexDragapult = (id: string, localId: string, official: number): DexCard => ({
+  id, localId, name: 'Dragapult ex', category: 'Pokemon', set: { cardCount: { official } }, hp: 320, types: ['Dragon'], stage: 'Stage2',
+  attacks: [
+    { cost: ['Colorless'], name: 'Jet Headbutt', damage: 70 },
+    { cost: ['Fire', 'Psychic'], name: 'Phantom Dive', damage: 200, effect: "Put 6 damage counters on your opponent's Benched Pokémon in any way you like." },
+  ],
+  retreat: 1,
+});
+const dex: DexCard[] = [
+  dexDragapult('sv06-130', '130', 167),
+  dexDragapult('sv06-200', '200', 167),
+  dexDragapult('sv08.5-073', '073', 131),
+  dexDragapult('sv08.5-165', '165', 131),
+  dexDragapult('me02.5-160', '160', 217),
+];
+
+const byId = new Map<number, Product>([...catalog, ...dragapults].map((p) => [p.productId, p]));
 const get = (id: number) => byId.get(id)!;
 
-function fakeSource(failSearchFor: string[] = []): CatalogSource<string> & { searches: string[] } {
+function fakeSource(failSearchFor: string[] = [], dexDown = false): CatalogSource<string> & { searches: string[] } {
   const searches: string[] = [];
   return {
     searches,
@@ -58,13 +93,15 @@ function fakeSource(failSearchFor: string[] = []): CatalogSource<string> & { sea
         searches.push(query);
         return failSearchFor.includes(query)
           ? Effect.fail('search down')
-          : Effect.succeed(catalog.filter((p) => p.cardName.toLowerCase().includes(query.toLowerCase())));
+          : Effect.succeed([...byId.values()].filter((p) => p.cardName.toLowerCase().includes(query.toLowerCase())));
       }),
+    cardPrintings: (name, wanted) =>
+      dexDown ? Effect.fail('TCGdex down') : Effect.succeed(dex.filter((c) => c.name.toLowerCase().includes(name.toLowerCase()) && wanted(c))),
   };
 }
 
 function line(productId: number, quantity: number): CartLine {
-  return { productId: ProductId.make(productId), sellerId: SellerId.make(1), printing: 'Normal', quantity, price: 1 };
+  return { productId: ProductId.make(productId), sellerId: SellerId.make(1), printing: 'Normal', quantity, price: 1, direct: false };
 }
 
 const noPins = new Set<ProductId>();
@@ -147,6 +184,22 @@ describe('buildRequirements', () => {
       const source = fakeSource();
       yield* buildRequirements([line(693534, 1), line(693535, 1), line(623571, 1)], source, noPins);
       expect(source.searches.toSorted()).toEqual(["Black Belt's Training", 'Prism Tower']);
+    }),
+  );
+
+  it.effect('matches printings by TCGdex text when TCGplayer text differs between them', () =>
+    Effect.gen(function* () {
+      const { requirements } = yield* buildRequirements([line(550174, 2), line(610428, 1)], fakeSource(), noPins);
+      expect(requirements).toHaveLength(1);
+      expect(requirements[0]!.quantity).toBe(3);
+      expect(requirements[0]!.candidates.toSorted()).toEqual([550174, 550244, 610428, 610520, 619078, 675972]);
+    }),
+  );
+
+  it.effect('falls back to TCGplayer text when TCGdex is unreachable', () =>
+    Effect.gen(function* () {
+      const { requirements } = yield* buildRequirements([line(550174, 1)], fakeSource([], true), noPins);
+      expect(requirements[0]!.candidates.toSorted()).toEqual([550174, 550244, 619078]);
     }),
   );
 });

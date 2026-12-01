@@ -1,19 +1,26 @@
-import { Cause, Effect, Exit, FiberHandle, Predicate, Scope } from 'effect';
+import { Cause, Effect, Exit, FiberHandle, Option, Predicate, Scope } from 'effect';
 import { RpcClient, RpcClientError, type RpcGroup } from 'effect/rpc';
 import { buildRequirements } from '@/catalog';
-import type { Listing, Plan, ProductId, Progress, Requirement, Seller, SellerId, SolveInput, SolveOptions } from '@/core/domain';
+import type { CartLine, Listing, Plan, ProductId, Progress, Requirement, Seller, SellerId, SolveInput, SolveOptions } from '@/core/domain';
 import { portClientProtocol } from '@/core/port-rpc';
 // Not '@/solver': its index starts the solver worker, which would pull the worker (and its inlined WebAssembly) into the background bundle.
 import { evaluateCart, planToCartAdds } from '@/solver/model';
-import type { SolverError } from '@/solver/solve';
+import type { SolveEvent, SolverError } from '@/solver/solve';
+import { cardPrintings } from '@/tcgdex';
 import { TCG_PORT, TcgRpcs, collectProgress } from '@/tcgplayer/rpcs';
 import { type Event, type Session, type State, initialState, requirementQuantity, transition } from './machine';
 import { loadOptions, loadPins, saveOptions, savePins } from './settings';
 
 const CART_URL = 'https://www.tcgplayer.com/cart';
-const SOLVE_TIME_LIMIT_SEC = 30;
 const LOST_CONNECTION =
   'Lost the connection to the TCGplayer tab. It was closed or reloaded, or it was opened before the extension was installed; reload it and try again.';
+/** Cart API requests from any tab, including TCGplayer's own pages. */
+const CART_API = '*://mpgateway.tcgplayer.com/v1/cart/*';
+/** A page that edits the cart sends a burst of requests; wait for it to settle before reading the cart. */
+const CART_SETTLE_MS = 500;
+
+const cartKey = (cart: readonly CartLine[]) =>
+  JSON.stringify(cart.map((l) => [l.productId, l.sellerId, l.printing, l.quantity, l.price]).toSorted());
 
 type TcgClient = RpcClient.RpcClient<RpcGroup.Rpcs<typeof TcgRpcs>, RpcClientError.RpcClientError>;
 
@@ -72,6 +79,10 @@ export interface Optimizer {
   readonly excludeSeller: (seller: Seller) => void;
   readonly optimize: () => void;
   readonly cancel: () => void;
+  /** Stops the solve and takes the best plan it has found so far. */
+  readonly useBestPlan: () => void;
+  /** Continues a solve that stopped at its time limit from the plan it found, for `seconds` more. */
+  readonly keepSolving: (seconds: number) => void;
   readonly apply: (plan: Plan) => void;
   readonly showCart: () => void;
   readonly dismissError: () => void;
@@ -84,7 +95,7 @@ export interface Engine extends Omit<Optimizer, 'findTabs'> {
   readonly busy: () => boolean;
 }
 
-export type Solve = (input: SolveInput) => Effect.Effect<Plan, SolverError>;
+export type Solve = (input: SolveInput, onEvent: (event: SolveEvent) => void) => Effect.Effect<Plan, SolverError>;
 
 /**
  * The optimizer, run in the background so work survives closing the popup.
@@ -100,6 +111,7 @@ export function createOptimizer(solve: Solve): Engine {
       if (next === state) return;
       state = next;
       for (const listener of listeners) listener();
+      if (cartDirty && sessionOf(state)) scheduleCartCheck();
     });
 
   const jobs = Effect.runSync(FiberHandle.make<void, never>().pipe(Scope.provide(Effect.runSync(Scope.make()))));
@@ -134,6 +146,8 @@ export function createOptimizer(solve: Solve): Engine {
   /** Listings per product for one condition set, so a re-solve fetches only products not seen yet. */
   let listingCache = { conditions: '', byProduct: new Map<ProductId, Listing[]>() };
   const reportProgress = (progress: Progress) => dispatch({ _tag: 'ProgressMade', progress });
+  /** The running solve's best plan so far, which `useBestPlan` takes. */
+  let incumbent: Plan | null = null;
 
   const ensureSellers = (sellerIds: readonly SellerId[], onProgress: (progress: Progress) => Effect.Effect<void>) =>
     Effect.gen(function* () {
@@ -148,25 +162,35 @@ export function createOptimizer(solve: Solve): Engine {
       const client = yield* tcg;
       return yield* buildRequirements(
         session.cart,
-        { getProducts: (productIds) => client.GetProducts({ productIds }), searchProducts: (query) => client.SearchProducts({ query }) },
+        {
+          getProducts: (productIds) => client.GetProducts({ productIds }),
+          searchProducts: (query) => client.SearchProducts({ query }),
+          cardPrintings,
+        },
         session.pins,
       );
     });
 
+  const loadSession = (cart: readonly CartLine[]) =>
+    Effect.gen(function* () {
+      const [pins, options] = yield* Effect.all([loadPins, loadOptions], { concurrency: 'unbounded' });
+      yield* ensureSellers(
+        cart.map((l) => l.sellerId),
+        () => Effect.void,
+      );
+      yield* dispatch({ _tag: 'LoadStarted', message: 'Finding interchangeable printings…' });
+      const catalog = yield* catalogFor({ cart, pins });
+      yield* dispatch({
+        _tag: 'Loaded',
+        session: { cart, cost: cart.length > 0 ? evaluateCart(cart, sellers) : null, catalog, quantities: new Map(), pins, options },
+      });
+    });
+
   const loadCart = Effect.gen(function* () {
+    cartDirty = false;
     yield* dispatch({ _tag: 'LoadStarted', message: 'Reading your cart…' });
     const client = yield* tcg;
-    const [cart, pins, options] = yield* Effect.all([client.ReadCart(), loadPins, loadOptions], { concurrency: 'unbounded' });
-    yield* ensureSellers(
-      cart.map((l) => l.sellerId),
-      () => Effect.void,
-    );
-    yield* dispatch({ _tag: 'LoadStarted', message: 'Finding interchangeable printings…' });
-    const catalog = yield* catalogFor({ cart, pins });
-    yield* dispatch({
-      _tag: 'Loaded',
-      session: { cart, cost: cart.length > 0 ? evaluateCart(cart, sellers) : null, catalog, quantities: new Map(), pins, options },
-    });
+    yield* loadSession(yield* client.ReadCart());
   });
 
   const connect = (tabId: number, reload: boolean) =>
@@ -181,9 +205,10 @@ export function createOptimizer(solve: Solve): Engine {
 
   const sessionOf = (s: State) => (s._tag === 'Editing' || s._tag === 'Planned' ? s.session : null);
 
-  const optimize = (session: Session) =>
+  /** `resume` continues from a plan an earlier solve found before its time limit, for `timeLimitSec` more. */
+  const optimize = (session: Session, resume?: { readonly start: Plan; readonly timeLimitSec: number }) =>
     Effect.gen(function* () {
-      const { options } = session;
+      const options = resume ? { ...session.options, timeLimitSec: resume.timeLimitSec } : session.options;
       const requirements = session.catalog.requirements.flatMap((r): Requirement[] => {
         const quantity = requirementQuantity(session, r);
         return quantity > 0 ? [{ ...r, quantity }] : [];
@@ -207,8 +232,18 @@ export function createOptimizer(solve: Solve): Engine {
         reportProgress,
       );
 
-      yield* dispatch({ _tag: 'ProgressMade', progress: null });
-      const plan = yield* solve({ requirements, listings, sellers: [...sellers.values()], options, timeLimitSec: SOLVE_TIME_LIMIT_SEC });
+      // The plan resumed from stays takeable until the solver finds a better one.
+      incumbent = resume?.start ?? null;
+      const startTotal = resume && resume.start.shortfall.length === 0 ? resume.start.total : null;
+      yield* dispatch({
+        _tag: 'ProgressMade',
+        progress: { _tag: 'Solving', elapsedSec: 0, reportedAt: Date.now(), timeLimitSec: options.timeLimitSec, best: startTotal, floor: null },
+      });
+      const input = { requirements, listings, sellers: [...sellers.values()], options, ...(resume && { start: resume.start }) };
+      const plan = yield* solve(input, (event) => {
+        if (event._tag === 'Incumbent') incumbent = event.plan;
+        else Effect.runSync(dispatch({ _tag: 'ProgressMade', progress: event }));
+      });
       yield* dispatch({ _tag: 'PlanReady', plan });
     });
 
@@ -216,6 +251,43 @@ export function createOptimizer(solve: Solve): Engine {
     Effect.runSync(dispatch({ _tag: 'OptionsChanged', options }));
     Effect.runFork(saveOptions(options));
   };
+
+  /**
+   * Cart edits made on TCGplayer reload the cart once the session is idle
+   * (`Editing` or `Planned`). An edit during a load or an optimize waits for
+   * it to finish; the extension's own writes while applying are ignored.
+   */
+  let cartDirty = false;
+  let cartTimer: ReturnType<typeof setTimeout> | undefined;
+  const checkCart = () => {
+    if (!cartDirty || !connection || !sessionOf(state)) return;
+    run(
+      Effect.gen(function* () {
+        const client = yield* tcg;
+        // A lost tab is reported when the user next acts, not by a background check.
+        const cart = yield* client.ReadCart().pipe(Effect.option);
+        if (Option.isNone(cart)) return;
+        cartDirty = false;
+        const session = sessionOf(state);
+        if (!session || cartKey(cart.value) === cartKey(session.cart)) return;
+        yield* dispatch({ _tag: 'LoadStarted', message: 'Your cart changed on TCGplayer. Reloading…' });
+        yield* loadSession(cart.value);
+      }),
+    );
+  };
+  const scheduleCartCheck = () => {
+    clearTimeout(cartTimer);
+    cartTimer = setTimeout(checkCart, CART_SETTLE_MS);
+  };
+  browser.webRequest.onCompleted.addListener(
+    (request) => {
+      // `validatecart?` (what `ReadCart` sends) and summary GETs only read the cart.
+      if (state._tag === 'Applying' || request.method === 'GET' || request.statusCode >= 400 || /\/validatecart\?/.test(request.url)) return;
+      cartDirty = true;
+      if (sessionOf(state)) scheduleCartCheck();
+    },
+    { urls: [CART_API] },
+  );
 
   const optimizer: Engine = {
     getState: () => state,
@@ -269,7 +341,15 @@ export function createOptimizer(solve: Solve): Engine {
       const session = sessionOf(state);
       if (session) run(optimize(session));
     },
+    keepSolving: (seconds) => {
+      if (state._tag !== 'Planned' || state.plan.status !== 'feasible' || !Number.isFinite(seconds)) return;
+      run(optimize(state.session, { start: state.plan, timeLimitSec: Math.max(1, Math.round(seconds)) }));
+    },
     cancel: () => Effect.runFork(FiberHandle.clear(jobs).pipe(Effect.andThen(dispatch({ _tag: 'Cancelled' })))),
+    useBestPlan: () => {
+      const plan = incumbent;
+      if (state._tag === 'Optimizing' && plan) Effect.runFork(FiberHandle.clear(jobs).pipe(Effect.andThen(dispatch({ _tag: 'PlanReady', plan }))));
+    },
     apply: (plan) =>
       run(
         Effect.gen(function* () {

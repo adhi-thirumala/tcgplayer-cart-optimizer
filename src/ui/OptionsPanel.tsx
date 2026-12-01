@@ -33,6 +33,19 @@ export function OptionsPanel({ options, optimizer, disabled }: { options: SolveO
             }}
           />
         </label>
+        <label>
+          Maximum solving time (seconds)
+          <input
+            type="number"
+            min={1}
+            step={1}
+            value={options.timeLimitSec}
+            onChange={(e) => {
+              const value = Math.trunc(e.currentTarget.valueAsNumber);
+              if (Number.isFinite(value) && value > 0) update({ timeLimitSec: value });
+            }}
+          />
+        </label>
         <fieldset className="conditions">
           <legend>Conditions</legend>
           {CONDITIONS.map((condition) => (

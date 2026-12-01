@@ -1,5 +1,5 @@
 import type { Catalog } from '@/catalog';
-import type { CartAddResult, CartLine, Plan, ProductId, Progress, Requirement, SolveOptions } from '@/core/domain';
+import type { CartAddResult, CartLine, Plan, ProductId, Progress, Requirement, SolveOptions, SolveProgress } from '@/core/domain';
 import type { CartCost } from '@/solver';
 
 /** A loaded cart and what the user has chosen for it. */
@@ -19,7 +19,7 @@ export type State =
   | { readonly _tag: 'Loading'; readonly message: string; readonly session: Session | null }
   | { readonly _tag: 'LoadFailed'; readonly error: string }
   | { readonly _tag: 'Editing'; readonly session: Session; readonly error: string | null }
-  | { readonly _tag: 'Optimizing'; readonly session: Session; readonly progress: Progress | null }
+  | { readonly _tag: 'Optimizing'; readonly session: Session; readonly progress: Progress | SolveProgress | null }
   | { readonly _tag: 'Planned'; readonly session: Session; readonly plan: Plan; readonly error: string | null }
   | { readonly _tag: 'Applying'; readonly session: Session; readonly plan: Plan; readonly progress: Progress | null }
   | { readonly _tag: 'Applied'; readonly session: Session; readonly plan: Plan; readonly results: readonly CartAddResult[]; readonly cost: CartCost | null };
@@ -33,7 +33,7 @@ export type Event =
   | { readonly _tag: 'QuantityChanged'; readonly requirementId: string; readonly quantity: number }
   | { readonly _tag: 'OptionsChanged'; readonly options: SolveOptions }
   | { readonly _tag: 'OptimizeStarted' }
-  | { readonly _tag: 'ProgressMade'; readonly progress: Progress | null }
+  | { readonly _tag: 'ProgressMade'; readonly progress: Progress | SolveProgress | null }
   | { readonly _tag: 'PlanReady'; readonly plan: Plan }
   | { readonly _tag: 'Cancelled' }
   | { readonly _tag: 'ApplyStarted'; readonly plan: Plan }
@@ -83,7 +83,8 @@ export function transition(state: State, event: Event): State {
     case 'OptimizeStarted':
       return state._tag === 'Editing' || state._tag === 'Planned' ? { _tag: 'Optimizing', session: state.session, progress: null } : state;
     case 'ProgressMade':
-      return state._tag === 'Optimizing' || state._tag === 'Applying' ? { ...state, progress: event.progress } : state;
+      if (state._tag === 'Optimizing') return { ...state, progress: event.progress };
+      return state._tag === 'Applying' && event.progress?._tag !== 'Solving' ? { ...state, progress: event.progress } : state;
     case 'PlanReady':
       return state._tag === 'Optimizing' ? { _tag: 'Planned', session: state.session, plan: event.plan, error: null } : state;
     case 'Cancelled':

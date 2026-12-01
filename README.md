@@ -13,6 +13,11 @@ a whole cart from a few sellers usually costs far less than buying each card at 
    for example every *Black Belt's Training*; tick **Exact printing only** for a printing you want,
    such as an illustration rare. Options saved there apply to the popup too.
 
+Editing your cart on TCGplayer (any tab) reloads it in the optimizer automatically; during an
+optimize, the reload waits until the plan is ready. A reload resets quantities you changed and
+discards the current plan, as **Reload cart** does. The result screen after replacing your cart
+does not reload; **Optimize again** reads the cart afresh.
+
 The extension needs no account, server, or API key. It calls TCGplayer's website APIs from your
 TCGplayer tab, solves the purchase as a mixed-integer program with [HiGHS](https://highs.dev)
 (WebAssembly) on your machine, and writes the result to your cart. It sends nothing anywhere else.
@@ -38,9 +43,13 @@ stops its requests and its solver worker.
   only requests from its own origin. `rpcs.ts` declares the calls the optimizer page can make.
   Endpoints are documented in [`docs/tcgplayer-api.md`](docs/tcgplayer-api.md).
 - `src/core/port-rpc.ts` carries `effect/rpc` over `browser.runtime` ports.
-- `src/catalog/` turns cart lines into requirements. Two products are interchangeable when the
-  card name and the full gameplay text (attacks, abilities, HP, weakness and so on) match after
-  normalization. Jumbo, World Championship deck and code-card printings are never substitutes.
+- `src/catalog/` turns cart lines into requirements. Two products are interchangeable when they
+  print the same card: same name and gameplay text (attacks, abilities, HP, weakness and so on).
+  That text comes from [TCGdex](https://tcgdex.dev), found by collector number and set size,
+  because TCGplayer's own text differs between printings of one card (misspelled attacks, rules
+  text on some printings only). Products TCGdex cannot place, or any product when TCGdex is
+  unreachable, are compared by TCGplayer's text after normalization (`src/tcgdex/` caches fetched
+  cards in extension storage). Jumbo, World Championship deck and code-card printings are never substitutes.
 - `src/solver/` holds the model: integer copies per listing, a binary "ships a package" and
   "reaches free shipping" per seller, an optional package cap, and a penalized shortfall so the
   solver still returns the best partial plan when stock runs out. Before solving, exact dominance
@@ -53,6 +62,10 @@ stops its requests and its solver worker.
   for 10 minutes after the last page closes, so a finished plan is still there when you reopen.
 - `src/solver/host.ts` runs solves in `solver-host.html`, because the background cannot start the
   solver worker: an offscreen document in Chrome, a hidden iframe in Firefox's background page.
+  While HiGHS runs, its MIP callbacks stream the best plan found so far and the proven lower bound
+  back to the optimizer. The UI shows both against the time limit, and "Use best so far" stops the
+  solve and keeps that plan. A plan from a timed-out solve offers "Keep going": a new solve for the
+  chosen seconds, seeded with that plan, so it can only improve on it.
 
 ## Development
 
@@ -89,9 +102,10 @@ already seen.
    *Shopping*. Put `Source code (AGPL-3.0): https://github.com/<you>/tcgplayer-cart-optimizer`
    in the description. This line is the AGPL "clear directions" to the source.
 4. Privacy tab: single purpose ("optimizes the user's TCGplayer cart"); justify `storage`
-   (remembers options and locked printings) and the `tcgplayer.com` host permission (reads and
-   writes the user's cart, fetches listings); declare that no user data is collected; link a
-   privacy policy (a short page saying exactly that is fine).
+   (remembers options and locked printings), `webRequest` (notices when the user edits the cart
+   on TCGplayer, to reload it; requests are only observed) and the `tcgplayer.com` host permission
+   (reads and writes the user's cart, fetches listings); declare that no user data is collected;
+   link a privacy policy (a short page saying exactly that is fine).
 5. Submit for review (typically hours to a few days). Later updates: upload a new zip with a
    higher version.
 

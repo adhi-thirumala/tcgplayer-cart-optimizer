@@ -8,7 +8,8 @@ export default defineConfig({
     description:
       'Rebuild your TCGplayer cart for the lowest total price, including each seller’s free-shipping threshold.',
     // Chrome solves in an offscreen document; Firefox's background page can start the solver worker itself.
-    permissions: browser === 'firefox' ? ['storage'] : ['storage', 'offscreen'],
+    // webRequest (observe only) notices cart edits made on TCGplayer so the optimizer can reload the cart.
+    permissions: browser === 'firefox' ? ['storage', 'webRequest'] : ['storage', 'webRequest', 'offscreen'],
     host_permissions: ['*://*.tcgplayer.com/*'],
     // The MILP solver (HiGHS) is WebAssembly bundled with the extension.
     content_security_policy: {

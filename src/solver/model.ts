@@ -1,54 +1,57 @@
-import type {
-  CartAddRequest,
-  CartLine,
-  Listing,
-  Plan,
-  PlanItem,
-  PlanOrder,
-  ProductId,
-  Requirement,
-  Seller,
-  SellerId,
-  ShippingRule,
-  SolveInput,
+import {
+  type CartAddRequest,
+  type CartLine,
+  DIRECT_SELLER,
+  type Listing,
+  type Plan,
+  type PlanItem,
+  type PlanOrder,
+  type ProductId,
+  type Requirement,
+  type Seller,
+  type SellerId,
+  type ShippingRule,
+  type Shortfall,
+  type Sku,
+  type SolveInput,
+  packageOf,
 } from '@/core/domain';
 
-/**
- * MILP: choose listing quantities covering every requirement while minimising
- * item cost plus each used seller's shipping, where shipping drops from
- * `under` to `over` once that seller's subtotal reaches its threshold.
- *
- *   x_i ∈ ℤ, 0 ≤ x_i ≤ min(listing qty, requirement qty)   units bought from listing i
- *   y_s ∈ {0,1}                                             seller s ships a package
- *   z_s ∈ {0,1}                                             seller s subtotal ≥ threshold
- *   m_r ∈ ℤ ≥ 0                                             copies of r we could not source
- *
- *   min Σ p_i x_i + Σ_s (under_s y_s − (under_s − over_s) z_s) + M Σ m_r
- *   s.t. Σ_{i∈r} x_i + m_r = q_r          ∀ r
- *        x_i ≤ q_{r(i)} · y_{s(i)}         ∀ i
- *        Σ_{i∈s} p_i x_i ≥ T_s · z_s       ∀ s with a threshold
- *        z_s ≤ y_s
- *        Σ y_s ≤ maxPackages               (optional)
- *
- * The shortfall penalty M exceeds any achievable purchase cost, so m_r is
- * non-zero only when supply runs out.
- */
-
-export interface BuiltModel {
-  readonly lp: string;
-  /** Column `x{i}` buys `listings[i]` for requirement `listingReq[i]`. */
+export interface PreparedGroup {
+  /** Index into `PreparedModel.requirements`. */
+  readonly reqIdx: number;
+  /** Kept listings for `(seller, requirement)`, sorted ascending by price. */
   readonly listings: readonly Listing[];
-  readonly listingReq: readonly number[];
-  /** Columns `y{j}` / `z{j}` belong to `sellers[j]`. */
-  readonly sellers: readonly Seller[];
-  /** Column `m{k}` is the shortfall of `requirements[k]`. */
+}
+
+export interface PreparedSeller {
+  readonly seller: Seller;
+  readonly groups: readonly PreparedGroup[];
+}
+
+export interface PreparedModel {
+  /** Active requirements with positive solvable demand. */
   readonly requirements: readonly Requirement[];
+  /** Units of each active requirement to source (`<= r.quantity`; strictly coverable when `maxPackages === null`). */
+  readonly need: readonly number[];
+  /** Shortfalls already forced by total supply when `maxPackages === null`. */
+  readonly fixedShortfall: readonly Shortfall[];
+  /** Surviving sellers and their pruned listing groups after exact dominance reductions. */
+  readonly sellers: readonly PreparedSeller[];
+  /** Whether shortfall `m_r` is a live decision variable (only when `maxPackages !== null`). */
+  readonly allowShortfall: boolean;
+  /** Maximum packages allowed, or null if unconstrained. */
+  readonly maxPackages: number | null;
+  /** Objective penalty per unsourced copy; exceeds any achievable full-plan cost. */
+  readonly penalty: number;
+  /** Validated start plan from `input.start` (if feasible under this input's options and listings). */
+  readonly startPlan: Plan | null;
 }
 
 const EPS = 1e-6;
 
-const cents = (amount: number) => Math.round(amount * 100);
-const money = (amount: number) => cents(amount) / 100;
+export const cents = (amount: number) => Math.round(amount * 100);
+export const money = (amount: number) => cents(amount) / 100;
 
 /** Shipping a seller charges for an order with this item subtotal. */
 export function shippingFor(rule: ShippingRule, subtotal: number): number {
@@ -69,11 +72,35 @@ function discount(rule: ShippingRule): number {
   return rule._tag === 'Flat' ? 0 : rule.under - rule.over;
 }
 
+function normalizeSeller(seller: Seller): Seller {
+  const { shipping } = seller;
+  if (shipping._tag === 'Flat') return seller;
+  if (cents(shipping.threshold) <= 0) return { ...seller, shipping: { _tag: 'Flat', price: shipping.over } };
+  if (shipping.over >= shipping.under - EPS) return { ...seller, shipping: { _tag: 'Flat', price: shipping.under } };
+  return seller;
+}
+
 interface Group {
   readonly k: number;
   seller: Seller;
   /** Ascending by price. */
-  readonly listings: Listing[];
+  listings: Listing[];
+}
+
+/**
+ * Direct ships at most `directStock` copies of a SKU however many sellers list
+ * it, so each SKU keeps only its cheapest `directStock` copies. A plan that
+ * buys dearer Direct copies of a SKU only to reach the $50 threshold is lost;
+ * every other plan keeps its cost.
+ */
+function capDirectStock(listings: readonly Listing[]): Listing[] {
+  const left = new Map<Sku, number>();
+  return listings.flatMap((l) => {
+    const room = left.get(l.sku) ?? l.directStock;
+    const quantity = Math.min(l.quantity, room);
+    left.set(l.sku, room - quantity);
+    return quantity > 0 ? [{ ...l, quantity }] : [];
+  });
 }
 
 /** Cheapest total for `units` copies from price-sorted listings; null when stock runs out. */
@@ -90,7 +117,7 @@ function cheapestUnits(listings: readonly Listing[], units: number): number | nu
 }
 
 /**
- * Exact reductions that leave the optimum unchanged but shrink the model from
+ * Exact reductions that leave the optimum unchanged but shrink the problem from
  * thousands of sellers to far fewer:
  *
  * 1. A seller whose whole relevant stock cannot reach its threshold never gets
@@ -111,14 +138,14 @@ function cheapestUnits(listings: readonly Listing[], units: number): number | nu
  *    relation is acyclic and a chain of such swaps always ends at a seller
  *    that is kept.
  */
-function reduceGroups(groups: Group[], requirements: readonly Requirement[], maxPackages: number | null): Group[] {
+function reduceGroups(groups: Group[], need: readonly number[], maxPackages: number | null): Group[] {
   const bySeller = Map.groupBy(groups, (g) => g.seller.sellerId);
 
   for (const list of bySeller.values()) {
     const { shipping } = list[0]!.seller;
     if (shipping._tag === 'Flat') continue;
     const reachable = list.reduce((sum, g) => {
-      const q = requirements[g.k]!.quantity;
+      const q = need[g.k]!;
       return sum + (cheapestUnits(g.listings.toReversed(), q) ?? g.listings.reduce((s, l) => s + l.price * l.quantity, 0));
     }, 0);
     if (cents(reachable) < cents(shipping.threshold)) {
@@ -133,29 +160,32 @@ function reduceGroups(groups: Group[], requirements: readonly Requirement[], max
     if (list.length > 1) kept.push(...list);
     else {
       const g = list[0]!;
-      singles.set(g.k, [...(singles.get(g.k) ?? []), g]);
+      let bucket = singles.get(g.k);
+      if (!bucket) singles.set(g.k, (bucket = []));
+      bucket.push(g);
     }
   }
 
   for (const [k, candidates] of singles) {
-    const q = requirements[k]!.quantity;
+    const q = need[k]!;
     const keep = new Set<Group>();
     for (let units = 1; units <= q; units++) {
-      const bounds = candidates.flatMap((g) => {
+      const bounds: Array<{ g: Group; ub: number; lb: number }> = [];
+      for (const g of candidates) {
         const cost = cheapestUnits(g.listings, units);
-        if (cost === null) return [];
+        if (cost === null) continue;
         const rule = g.seller.shipping;
         const ub = cost + shippingFor(rule, cost);
         const lb = rule._tag === 'Threshold' ? Math.min(ub, Math.max(cost, rule.threshold) + rule.over) : ub;
-        return [{ g, ub, lb }];
-      });
+        bounds.push({ g, ub, lb });
+      }
       const qthBest = bounds.map((b) => b.ub).sort((a, b) => a - b)[q - 1] ?? Infinity;
       for (const b of bounds) if (b.lb <= qthBest + EPS) keep.add(b.g);
     }
     kept.push(...keep);
   }
 
-  return dropDominatedFlatSellers(kept, requirements, packageBound(kept, requirements, maxPackages));
+  return dropDominatedFlatSellers(kept, need, packageBound(kept, need, maxPackages));
 }
 
 /**
@@ -163,9 +193,9 @@ function reduceGroups(groups: Group[], requirements: readonly Requirement[], max
  * cheapest conceivable package, and the optimum costs no more than a greedy
  * plan, so packages ≤ greedy / cheapest. Also ≤ copies needed and maxPackages.
  */
-function packageBound(groups: readonly Group[], requirements: readonly Requirement[], maxPackages: number | null): number {
+function packageBound(groups: readonly Group[], need: readonly number[], maxPackages: number | null): number {
   let bound = Math.min(
-    requirements.reduce((sum, r) => sum + r.quantity, 0),
+    need.reduce((sum, q) => sum + q, 0),
     maxPackages ?? Infinity,
   );
   let cheapestPackage = Infinity;
@@ -174,7 +204,7 @@ function packageBound(groups: readonly Group[], requirements: readonly Requireme
     const viaThreshold = rule._tag === 'Threshold' ? rule.threshold + rule.over : Infinity;
     cheapestPackage = Math.min(cheapestPackage, g.listings[0]!.price + packagePrice(rule), viaThreshold);
   }
-  const greedy = greedyCost(groups, requirements);
+  const greedy = greedyCost(groups, need);
   if (cheapestPackage > EPS && Number.isFinite(greedy)) {
     bound = Math.min(bound, Math.floor(greedy / cheapestPackage + EPS));
   }
@@ -182,13 +212,13 @@ function packageBound(groups: readonly Group[], requirements: readonly Requireme
 }
 
 /** Cost of a greedy plan: fill each requirement from the best marginal cost per copy. Infinity if infeasible. */
-function greedyCost(groups: readonly Group[], requirements: readonly Requirement[]): number {
+function greedyCost(groups: readonly Group[], need: readonly number[]): number {
   const byReq = Map.groupBy(groups, (g) => g.k);
   const used = new Map<Group, number>();
   const orders = new Map<SellerId, { rule: ShippingRule; subtotal: number }>();
 
-  for (const [k, requirement] of requirements.entries()) {
-    let left = requirement.quantity;
+  for (let k = 0; k < need.length; k++) {
+    let left = need[k]!;
     while (left > 0) {
       let best: { g: Group; units: number; cost: number; perUnit: number } | null = null;
       for (const g of byReq.get(k) ?? []) {
@@ -230,7 +260,7 @@ interface Offer {
   readonly groups: Group[];
 }
 
-function dropDominatedFlatSellers(groups: readonly Group[], requirements: readonly Requirement[], packages: number): Group[] {
+function dropDominatedFlatSellers(groups: readonly Group[], need: readonly number[], packages: number): Group[] {
   const offers = new Map<SellerId, Offer>();
   for (const g of groups) {
     let offer = offers.get(g.seller.sellerId);
@@ -240,7 +270,7 @@ function dropDominatedFlatSellers(groups: readonly Group[], requirements: readon
       offers.set(g.seller.sellerId, offer);
     }
     const costs: number[] = [];
-    for (let u = 1; u <= requirements[g.k]!.quantity; u++) {
+    for (let u = 1; u <= need[g.k]!; u++) {
       const cost = cheapestUnits(g.listings, u);
       if (cost === null) break;
       costs.push(cost);
@@ -251,7 +281,11 @@ function dropDominatedFlatSellers(groups: readonly Group[], requirements: readon
 
   const byReq = new Map<number, Offer[]>();
   for (const offer of offers.values()) {
-    for (const k of offer.costs.keys()) byReq.set(k, [...(byReq.get(k) ?? []), offer]);
+    for (const k of offer.costs.keys()) {
+      let bucket = byReq.get(k);
+      if (!bucket) byReq.set(k, (bucket = []));
+      bucket.push(offer);
+    }
   }
 
   const dominates = (t: Offer, s: Offer): boolean => {
@@ -260,8 +294,9 @@ function dropDominatedFlatSellers(groups: readonly Group[], requirements: readon
     for (const [k, sCosts] of s.costs) {
       const tCosts = t.costs.get(k);
       if (!tCosts || tCosts.length < sCosts.length) return false;
-      for (const [u, sCost] of sCosts.entries()) {
+      for (let u = 0; u < sCosts.length; u++) {
         const tCost = tCosts[u]!;
+        const sCost = sCosts[u]!;
         if (tCost > sCost + EPS) return false;
         if (tCost < sCost - EPS) strictly = true;
       }
@@ -274,9 +309,15 @@ function dropDominatedFlatSellers(groups: readonly Group[], requirements: readon
     let dominators = 0;
     if (s.flat) {
       // Any dominator must stock every requirement s does; scan the rarest one's sellers.
-      const scan = [...s.costs.keys()].map((k) => byReq.get(k)!).reduce((a, b) => (b.length < a.length ? b : a));
-      for (const t of scan) {
-        if (dominates(t, s) && ++dominators >= packages) break;
+      let scan: Offer[] | null = null;
+      for (const k of s.costs.keys()) {
+        const list = byReq.get(k)!;
+        if (!scan || list.length < scan.length) scan = list;
+      }
+      if (scan) {
+        for (const t of scan) {
+          if (dominates(t, s) && ++dominators >= packages) break;
+        }
       }
     }
     if (dominators < packages) kept.push(...s.groups);
@@ -308,161 +349,206 @@ function prune({ listings, seller }: Group, quantity: number): Listing[] {
   return kept;
 }
 
-/** LP-format linear expression, wrapped so no line gets unreasonably long. */
-function expr(terms: ReadonlyArray<readonly [number, string]>): string {
-  const parts = terms
-    .filter(([c]) => Math.abs(c) > EPS)
-    .map(([c, v], i) => {
-      const sign = c < 0 ? '- ' : i === 0 ? '' : '+ ';
-      return `${sign}${Number(Math.abs(c).toFixed(6))} ${v}`;
-    });
-  const lines: string[] = [];
-  for (let i = 0; i < parts.length; i += 8) lines.push(parts.slice(i, i + 8).join(' '));
-  return lines.join('\n   ');
+/** Validates `start` against the filtered supply and recomputes its exact cost; null if infeasible. */
+function validateStartPlan(
+  start: Plan,
+  requirements: readonly Requirement[],
+  groups: ReadonlyMap<string, Group>,
+  maxPackages: number | null,
+): Plan | null {
+  if (maxPackages !== null && start.orders.length > maxPackages) return null;
+  const reqIdxById = new Map(requirements.map((r, k) => [r.id, k]));
+  const listingByKey = new Map<string, { readonly listing: Listing; readonly seller: Seller }>();
+  for (const g of groups.values()) {
+    for (const l of g.listings) listingByKey.set(`${l.listingId}:${g.k}`, { listing: l, seller: g.seller });
+  }
+
+  const covered = new Int32Array(requirements.length);
+  const usedListing = new Map<string, number>();
+  const itemsBySeller = new Map<SellerId, { seller: Seller; items: PlanItem[] }>();
+
+  for (const order of start.orders) {
+    for (const item of order.items) {
+      if (item.quantity <= 0 || !Number.isInteger(item.quantity)) return null;
+      const k = reqIdxById.get(item.requirementId);
+      if (k === undefined) return null;
+      const key = `${item.listing.listingId}:${k}`;
+      const found = listingByKey.get(key);
+      if (!found) return null;
+      const used = (usedListing.get(key) ?? 0) + item.quantity;
+      if (used > found.listing.quantity) return null;
+      usedListing.set(key, used);
+      covered[k] = covered[k]! + item.quantity;
+      const sid = found.seller.sellerId;
+      let entry = itemsBySeller.get(sid);
+      if (!entry) itemsBySeller.set(sid, (entry = { seller: found.seller, items: [] }));
+      entry.items.push({ requirementId: item.requirementId, listing: found.listing, quantity: item.quantity });
+    }
+  }
+
+  if (maxPackages !== null && itemsBySeller.size > maxPackages) return null;
+
+  const shortfall: Shortfall[] = [];
+  for (let k = 0; k < requirements.length; k++) {
+    const r = requirements[k]!;
+    if (covered[k]! > r.quantity) return null;
+    if (covered[k]! < r.quantity) shortfall.push({ requirementId: r.id, missing: r.quantity - covered[k]! });
+  }
+
+  const orders: PlanOrder[] = [];
+  for (const { seller, items } of itemsBySeller.values()) {
+    const subtotal = money(items.reduce((sum, it) => sum + it.listing.price * it.quantity, 0));
+    orders.push({ seller, items, subtotal, shipping: shippingFor(seller.shipping, subtotal) });
+  }
+  return assemblePlan(orders, shortfall, 'feasible');
 }
 
-function chunk(names: readonly string[]): string[] {
-  const out: string[] = [];
-  for (let i = 0; i < names.length; i += 16) out.push(` ${names.slice(i, i + 16).join(' ')}`);
-  return out;
+/** Builds a self-consistent `Plan` from seller orders and shortfalls. */
+export function assemblePlan(orders: readonly PlanOrder[], shortfall: readonly Shortfall[], status: Plan['status']): Plan {
+  const sortedOrders = [...orders].sort((a, b) => b.subtotal - a.subtotal);
+  const itemTotal = money(sortedOrders.reduce((s, o) => s + o.subtotal, 0));
+  const shippingTotal = money(sortedOrders.reduce((s, o) => s + o.shipping, 0));
+  return { status, orders: sortedOrders, itemTotal, shippingTotal, total: money(itemTotal + shippingTotal), shortfall };
 }
 
 /** Null when nothing is needed. Throws when two requirements share a product. */
-export function buildModel(input: SolveInput): BuiltModel | null {
+export function prepareModel(input: SolveInput): PreparedModel | null {
   const { options } = input;
-  const requirements = input.requirements.filter((r) => r.quantity > 0);
-  if (requirements.length === 0) return null;
+  const allRequirements = input.requirements.filter((r) => r.quantity > 0);
+  if (allRequirements.length === 0) return null;
 
   const reqOfProduct = new Map<ProductId, number>();
-  for (const [k, r] of requirements.entries()) {
-    for (const productId of r.candidates) {
+  for (let k = 0; k < allRequirements.length; k++) {
+    for (const productId of allRequirements[k]!.candidates) {
       if (reqOfProduct.has(productId)) throw new Error(`Product ${productId} belongs to more than one requirement`);
       reqOfProduct.set(productId, k);
     }
   }
 
-  const sellersById = new Map(input.sellers.map((s) => [s.sellerId, s]));
+  const sellersById = new Map<SellerId, Seller>();
+  for (const s of input.sellers) sellersById.set(s.sellerId, normalizeSeller(s));
+  const directSeller = normalizeSeller(DIRECT_SELLER);
   const excluded = new Set(options.excludedSellers.map((s) => s.key));
   const conditions = new Set(options.conditions);
-  const groups = new Map<string, Group>();
+  const rawGroups = new Map<string, Group>();
+
   for (const listing of input.listings) {
     const k = reqOfProduct.get(listing.productId);
-    const seller = sellersById.get(listing.sellerId);
+    if (k === undefined || listing.quantity <= 0 || !conditions.has(listing.condition)) continue;
+    // TCGplayer authenticates and ships Direct items itself, so the listing seller's rating and exclusion do not apply.
+    const seller = listing.direct ? directSeller : sellersById.get(listing.sellerId);
     if (
-      k === undefined ||
       seller === undefined ||
-      listing.quantity <= 0 ||
-      !conditions.has(listing.condition) ||
       excluded.has(seller.sellerKey) ||
-      (options.minSellerRating > 0 && (seller.rating ?? -1) < options.minSellerRating)
+      (!listing.direct && options.minSellerRating > 0 && (seller.rating ?? -1) < options.minSellerRating)
     ) {
       continue;
     }
-    const key = `${listing.sellerId}:${k}`;
-    let group = groups.get(key);
-    if (!group) groups.set(key, (group = { k, seller, listings: [] }));
+    const key = `${seller.sellerId}:${k}`;
+    let group = rawGroups.get(key);
+    if (!group) rawGroups.set(key, (group = { k, seller, listings: [] }));
     group.listings.push(listing);
   }
-  for (const g of groups.values()) g.listings.sort((a, b) => a.price - b.price || a.listingId - b.listingId);
 
-  const listings: Listing[] = [];
-  const listingReq: number[] = [];
-  const sellerIndex = new Map<SellerId, number>();
-  const sellers: Seller[] = [];
-  for (const group of reduceGroups([...groups.values()], requirements, options.maxPackages)) {
-    if (!sellerIndex.has(group.seller.sellerId)) {
-      sellerIndex.set(group.seller.sellerId, sellers.length);
-      sellers.push(group.seller);
+  for (const g of rawGroups.values()) {
+    g.listings.sort((a, b) => a.price - b.price || a.listingId - b.listingId);
+    if (g.seller.sellerId === DIRECT_SELLER.sellerId) g.listings = capDirectStock(g.listings);
+  }
+
+  const startPlan = input.start ? validateStartPlan(input.start, allRequirements, rawGroups, options.maxPackages) : null;
+
+  // When maxPackages is null, requirements are supply-independent, so any supply deficit is fixed upfront.
+  const allowShortfall = options.maxPackages !== null;
+  const fixedShortfall: Shortfall[] = [];
+  const requirements: Requirement[] = [];
+  const need: number[] = [];
+  const reqRemap = new Int32Array(allRequirements.length).fill(-1);
+
+  if (!allowShortfall) {
+    const avail = new Int32Array(allRequirements.length);
+    for (const g of rawGroups.values()) {
+      let stock = 0;
+      for (const l of g.listings) stock += l.quantity;
+      avail[g.k] = avail[g.k]! + Math.min(stock, allRequirements[g.k]!.quantity);
     }
-    for (const listing of prune(group, requirements[group.k]!.quantity)) {
-      listings.push(listing);
-      listingReq.push(group.k);
+    for (let k = 0; k < allRequirements.length; k++) {
+      const r = allRequirements[k]!;
+      const solvable = Math.min(r.quantity, avail[k]!);
+      if (solvable < r.quantity) fixedShortfall.push({ requirementId: r.id, missing: r.quantity - solvable });
+      if (solvable > 0) {
+        reqRemap[k] = requirements.length;
+        requirements.push(r);
+        need.push(solvable);
+      }
+    }
+  } else {
+    for (let k = 0; k < allRequirements.length; k++) {
+      reqRemap[k] = k;
+      requirements.push(allRequirements[k]!);
+      need.push(allRequirements[k]!.quantity);
     }
   }
 
-  const maxPrice = listings.reduce((m, l) => Math.max(m, l.price), 0);
-  const penalty = 1000 + 1000 * maxPrice;
-
-  const objective: Array<[number, string]> = listings.map((l, i) => [l.price, `x${i}`]);
-  for (const [j, s] of sellers.entries()) {
-    objective.push([packagePrice(s.shipping), `y${j}`]);
-    if (s.shipping._tag === 'Threshold') objective.push([-discount(s.shipping), `z${j}`]);
-  }
-  for (const k of requirements.keys()) objective.push([penalty, `m${k}`]);
-
-  // x_i ≤ cap_i · y_s with cap_i = min(listing qty, need) rather than a loose big-M:
-  // most listings hold one or two copies, so the LP relaxation pays (nearly) full
-  // shipping for every seller it touches, which keeps branch-and-bound small.
-  const cap = listings.map((l, i) => Math.min(l.quantity, requirements[listingReq[i]!]!.quantity));
-  const rows: string[] = [];
-  const byReq: Array<Array<[number, string]>> = requirements.map(() => []);
-  const bySeller: Array<Array<[number, string]>> = sellers.map(() => []);
-  for (const [i, l] of listings.entries()) {
-    const j = sellerIndex.get(l.sellerId)!;
-    byReq[listingReq[i]!]!.push([1, `x${i}`]);
-    bySeller[j]!.push([l.price, `x${i}`]);
-    rows.push(` link${i}: ${expr([[1, `x${i}`], [-cap[i]!, `y${j}`]])} <= 0`);
-  }
-  for (const [k, r] of requirements.entries()) {
-    rows.push(` need${k}: ${expr([...byReq[k]!, [1, `m${k}`]])} = ${r.quantity}`);
-  }
-  for (const [j, s] of sellers.entries()) {
-    if (s.shipping._tag === 'Flat') continue;
-    rows.push(` free${j}: ${expr([...bySeller[j]!, [-s.shipping.threshold, `z${j}`]])} >= 0`);
-    rows.push(` ship${j}: ${expr([[1, `z${j}`], [-1, `y${j}`]])} <= 0`);
-  }
-  if (options.maxPackages !== null && sellers.length > 0) {
-    rows.push(` packages: ${expr(sellers.map((_, j) => [1, `y${j}`]))} <= ${options.maxPackages}`);
+  if (requirements.length === 0 || options.maxPackages === 0) {
+    const allShortfall: Shortfall[] =
+      options.maxPackages === 0
+        ? allRequirements.map((r) => ({ requirementId: r.id, missing: r.quantity }))
+        : fixedShortfall;
+    return {
+      requirements: [],
+      need: [],
+      fixedShortfall: allShortfall,
+      sellers: [],
+      allowShortfall: false,
+      maxPackages: options.maxPackages,
+      penalty: 1000,
+      startPlan,
+    };
   }
 
-  const bounds = listings.map((_, i) => ` 0 <= x${i} <= ${cap[i]}`);
-  const binaries = sellers.flatMap((s, j) => (s.shipping._tag === 'Threshold' ? [`y${j}`, `z${j}`] : [`y${j}`]));
-  const generals = [...listings.map((_, i) => `x${i}`), ...requirements.map((_, k) => `m${k}`)];
-
-  const lp = [
-    'Minimize',
-    ` obj: ${expr(objective)}`,
-    'Subject To',
-    ...rows,
-    'Bounds',
-    ...bounds,
-    'General',
-    ...chunk(generals),
-    ...(binaries.length > 0 ? ['Binary', ...chunk(binaries)] : []),
-    'End',
-    '',
-  ].join('\n');
-
-  return { lp, listings, listingReq, sellers, requirements };
-}
-
-/** Turns column values into a self-consistent plan, with shipping recomputed from subtotals. */
-export function decodePlan(model: BuiltModel, value: (column: string) => number, status: Plan['status']): Plan {
-  const items = new Map<SellerId, PlanItem[]>();
-  for (const [i, listing] of model.listings.entries()) {
-    const quantity = Math.round(value(`x${i}`));
-    if (quantity <= 0) continue;
-    const item = { requirementId: model.requirements[model.listingReq[i]!]!.id, listing, quantity };
-    items.set(listing.sellerId, [...(items.get(listing.sellerId) ?? []), item]);
+  // Remap group requirement indices to active requirements.
+  const activeGroups: Group[] = [];
+  for (const g of rawGroups.values()) {
+    if (g.listings.length === 0) continue;
+    const nk = reqRemap[g.k]!;
+    if (nk < 0) continue;
+    activeGroups.push({ k: nk, seller: g.seller, listings: g.listings });
   }
 
-  const orders = model.sellers
-    .flatMap((seller): PlanOrder[] => {
-      const sellerItems = items.get(seller.sellerId);
-      if (!sellerItems) return [];
-      const subtotal = money(sellerItems.reduce((sum, it) => sum + it.listing.price * it.quantity, 0));
-      return [{ seller, items: sellerItems, subtotal, shipping: shippingFor(seller.shipping, subtotal) }];
-    })
-    .sort((a, b) => b.subtotal - a.subtotal);
+  const reduced = reduceGroups(activeGroups, need, options.maxPackages);
 
-  const shortfall = model.requirements.flatMap((r, k) => {
-    const missing = Math.round(value(`m${k}`));
-    return missing > 0 ? [{ requirementId: r.id, missing }] : [];
-  });
+  const bySeller = new Map<SellerId, { seller: Seller; groups: PreparedGroup[] }>();
+  let maxListingPrice = 0;
+  let maxPackageShip = 0;
+  for (const group of reduced) {
+    const keptListings = prune(group, need[group.k]!);
+    if (keptListings.length === 0) continue;
+    let entry = bySeller.get(group.seller.sellerId);
+    if (!entry) {
+      entry = { seller: group.seller, groups: [] };
+      bySeller.set(group.seller.sellerId, entry);
+      maxPackageShip = Math.max(maxPackageShip, packagePrice(group.seller.shipping));
+    }
+    for (const l of keptListings) if (l.price > maxListingPrice) maxListingPrice = l.price;
+    entry.groups.push({ reqIdx: group.k, listings: keptListings });
+  }
 
-  const itemTotal = money(orders.reduce((s, o) => s + o.subtotal, 0));
-  const shippingTotal = money(orders.reduce((s, o) => s + o.shipping, 0));
-  return { status, orders, itemTotal, shippingTotal, total: money(itemTotal + shippingTotal), shortfall };
+  const sellers: PreparedSeller[] = [...bySeller.values()];
+  const totalNeed = need.reduce((s, q) => s + q, 0);
+  const maxPkgsForPenalty = Math.min(totalNeed, options.maxPackages ?? totalNeed, Math.max(1, sellers.length));
+  // Strictly exceeds any full-plan cost while staying well-conditioned for simplex.
+  const penalty = Math.max(1000, Math.ceil(totalNeed * maxListingPrice + maxPkgsForPenalty * maxPackageShip + 1000));
+
+  return {
+    requirements,
+    need,
+    fixedShortfall,
+    sellers,
+    allowShortfall,
+    maxPackages: options.maxPackages,
+    penalty,
+    startPlan,
+  };
 }
 
 export const EMPTY_PLAN: Plan = { status: 'optimal', orders: [], itemTotal: 0, shippingTotal: 0, total: 0, shortfall: [] };
@@ -473,14 +559,14 @@ export interface CartCost {
   readonly total: number;
 }
 
-/** What the cart costs under each seller's live shipping rule; null when a cart seller has no rule. */
+/** What the cart costs under each package's live shipping rule; null when a cart seller has no rule. */
 export function evaluateCart(lines: readonly CartLine[], sellers: ReadonlyMap<SellerId, Seller>): CartCost | null {
   const subtotals = new Map<SellerId, number>();
-  for (const line of lines) subtotals.set(line.sellerId, (subtotals.get(line.sellerId) ?? 0) + line.price * line.quantity);
+  for (const line of lines) subtotals.set(packageOf(line), (subtotals.get(packageOf(line)) ?? 0) + line.price * line.quantity);
   let itemTotal = 0;
   let shippingTotal = 0;
   for (const [sellerId, subtotal] of subtotals) {
-    const seller = sellers.get(sellerId);
+    const seller = sellerId === DIRECT_SELLER.sellerId ? DIRECT_SELLER : sellers.get(sellerId);
     if (!seller) return null;
     itemTotal += subtotal;
     shippingTotal += shippingFor(seller.shipping, money(subtotal));
@@ -493,9 +579,22 @@ export function planToCartAdds(plan: Plan): CartAddRequest[] {
   const adds = new Map<string, CartAddRequest>();
   for (const order of plan.orders) {
     for (const { listing, quantity } of order.items) {
-      const key = `${listing.sku}:${listing.sellerKey}`;
+      const key = `${listing.sku}:${listing.sellerKey}:${listing.customListingKey ?? ''}`;
       const existing = adds.get(key);
-      adds.set(key, existing ? { ...existing, quantity: existing.quantity + quantity } : { sku: listing.sku, sellerKey: listing.sellerKey, price: listing.price, quantity });
+      adds.set(
+        key,
+        existing
+          ? { ...existing, quantity: existing.quantity + quantity }
+          : {
+              sku: listing.sku,
+              sellerId: listing.sellerId,
+              sellerKey: listing.sellerKey,
+              customListingKey: listing.customListingKey,
+              price: listing.price,
+              quantity,
+              direct: listing.direct,
+            },
+      );
     }
   }
   return [...adds.values()];

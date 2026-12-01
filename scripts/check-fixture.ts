@@ -31,6 +31,8 @@ const listings: Listing[] = Object.values(
   .map((l) => ({
     listingId: l.lid, productId: l.id, sku: l.pcid, sellerId: l.sellerId, sellerKey: l.key,
     sellerName: l.seller, price: l.price, quantity: l.qty, condition: l.cond, printing: l.printing,
+    // The snapshot predates Direct data.
+    direct: false, directStock: 0, customListingKey: null,
   }));
 
 const keyOf = new Map(listings.map((l) => [l.sellerId, l.sellerKey]));
@@ -71,8 +73,7 @@ const program = Effect.gen(function* () {
       requirements: requirements(skip),
       listings,
       sellers,
-      options: DEFAULT_SOLVE_OPTIONS,
-      timeLimitSec: 120,
+      options: { ...DEFAULT_SOLVE_OPTIONS, timeLimitSec: 120 },
     });
     const ms = Math.round(performance.now() - started);
     const ok = plan.status === 'optimal' && plan.total <= reference && plan.shortfall.length === 0;

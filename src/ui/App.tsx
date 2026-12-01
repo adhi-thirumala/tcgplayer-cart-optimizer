@@ -1,7 +1,8 @@
-import { useSyncExternalStore } from 'react';
-import type { Progress } from '@/core/domain';
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import type { Progress, SolveProgress } from '@/core/domain';
 import { AppliedView } from './AppliedView';
 import { CartSection } from './CartSection';
+import { money } from './format';
 import { type Session, type State, requirementQuantity } from './machine';
 import type { Optimizer } from './optimizer';
 import { OptionsPanel } from './OptionsPanel';
@@ -14,18 +15,65 @@ const PHASES: Record<Progress['phase'], string> = {
   cart: 'Adding items to your cart',
 };
 
-export function ProgressPanel({ title, progress, onCancel }: { title: string; progress: Progress | null; onCancel?: () => void }) {
+/** How often the elapsed time redraws between solver reports. */
+const TICK_MS = 250;
+
+function SolveStatus({ progress: { elapsedSec, reportedAt, timeLimitSec, best, floor } }: { progress: SolveProgress }) {
+  // The solver reports only from inside its search, sometimes seconds apart, so the clock runs on from
+  // its last report. It never runs backwards: the solver's clock starts after the worker loads.
+  const [shownSec, setShownSec] = useState(0);
+  useEffect(() => {
+    const tick = () => setShownSec((shown) => Math.max(shown, Math.min(timeLimitSec, elapsedSec + (Date.now() - reportedAt) / 1000)));
+    tick();
+    const timer = setInterval(tick, TICK_MS);
+    return () => clearInterval(timer);
+  }, [elapsedSec, reportedAt, timeLimitSec]);
+
+  return (
+    <>
+      <p>
+        {best === null ? 'Looking for a first plan…' : `Best plan so far: ${money(best)}`}
+        {best !== null && floor !== null && <span className="muted"> · none can cost less than {money(Math.min(floor, best))}</span>}
+      </p>
+      <progress max={timeLimitSec} value={shownSec} />
+      <p className="muted">
+        {Math.floor(shownSec)} s of at most {timeLimitSec} s. It finishes sooner once no cheaper plan is possible.
+      </p>
+    </>
+  );
+}
+
+export function ProgressPanel({
+  title,
+  progress,
+  onCancel,
+  onUseBest,
+}: {
+  title: string;
+  progress: Progress | SolveProgress | null;
+  onCancel?: () => void;
+  onUseBest?: () => void;
+}) {
   return (
     <section className="panel progress" aria-live="polite" aria-busy="true">
       <div className="panel-head">
         <h2>{title}</h2>
-        {onCancel && (
-          <button type="button" onClick={onCancel}>
-            Cancel
-          </button>
-        )}
+        <div className="actions">
+          {onUseBest && progress?._tag === 'Solving' && progress.best !== null && (
+            <button type="button" onClick={onUseBest}>
+              Use best so far
+            </button>
+          )}
+          {onCancel && (
+            <button type="button" onClick={onCancel}>
+              Cancel
+            </button>
+          )}
+        </div>
       </div>
-      {progress ? (
+      {progress?._tag === 'Solving' ? (
+        <SolveStatus progress={progress} />
+      ) : progress ? (
         <>
           <p>
             {PHASES[progress.phase]}: {progress.done} / {progress.total}
@@ -34,7 +82,7 @@ export function ProgressPanel({ title, progress, onCancel }: { title: string; pr
         </>
       ) : (
         <>
-          <p>Solving…</p>
+          <p>Working…</p>
           <progress />
         </>
       )}
@@ -72,7 +120,9 @@ function Workspace({ state, session, optimizer }: { state: State; session: Sessi
           </div>
         </>
       )}
-      {state._tag === 'Optimizing' && <ProgressPanel title="Optimizing" progress={state.progress} onCancel={optimizer.cancel} />}
+      {state._tag === 'Optimizing' && (
+        <ProgressPanel title="Optimizing" progress={state.progress} onCancel={optimizer.cancel} onUseBest={optimizer.useBestPlan} />
+      )}
       {state._tag === 'Applying' && <ProgressPanel title="Updating your cart" progress={state.progress} />}
       {(state._tag === 'Planned' || state._tag === 'Applying') && (
         <PlanView plan={state.plan} session={session} optimizer={optimizer} busy={busy} />
@@ -127,7 +177,6 @@ export function App({ optimizer }: { optimizer: Optimizer }) {
     <main>
       <header className="page-head">
         <h1>TCGplayer Cart Optimizer</h1>
-        <p className="muted">The cheapest way to buy your cart, counting each seller’s shipping and free-shipping threshold.</p>
       </header>
       <Body state={state} optimizer={optimizer} />
     </main>

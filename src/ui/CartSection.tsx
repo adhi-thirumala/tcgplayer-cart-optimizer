@@ -1,4 +1,4 @@
-import type { Product, ProductId, Requirement } from '@/core/domain';
+import { type Product, type ProductId, type Requirement, packageOf } from '@/core/domain';
 import { money, productUrl } from './format';
 import { type Session, requirementQuantity } from './machine';
 import type { Optimizer } from './optimizer';
@@ -91,7 +91,7 @@ function RequirementRow({
 export function CartSection({ session, optimizer, busy }: { session: Session; optimizer: Optimizer; busy: boolean }) {
   const { cart, cost } = session;
   const copies = cart.reduce((n, l) => n + l.quantity, 0);
-  const sellerCount = new Set(cart.map((l) => l.sellerId)).size;
+  const packages = new Set(cart.map(packageOf)).size;
   return (
     <section className="panel" aria-labelledby="cart-title">
       <div className="panel-head">
@@ -101,11 +101,11 @@ export function CartSection({ session, optimizer, busy }: { session: Session; op
         </button>
       </div>
       {cart.length === 0 ? (
-        <p>Your TCGplayer cart is empty. Add the cards you want, then reload.</p>
+        <p>Your TCGplayer cart is empty.</p>
       ) : (
         <>
           <p className="muted">
-            {copies} {copies === 1 ? 'card' : 'cards'} from {sellerCount} {sellerCount === 1 ? 'seller' : 'sellers'}
+            {copies} {copies === 1 ? 'card' : 'cards'} in {packages} {packages === 1 ? 'package' : 'packages'}
             {cost && (
               <>
                 {' '}

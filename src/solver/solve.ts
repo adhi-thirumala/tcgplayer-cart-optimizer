@@ -1,44 +1,61 @@
 import { Effect, Schema } from 'effect';
 import type { Highs } from 'highs';
-import type { Plan, SolveInput } from '@/core/domain';
-import { EMPTY_PLAN, buildModel, decodePlan } from './model';
+import type { Plan, SolveInput, SolveProgress } from '@/core/domain';
+import { solveBranchAndPrice } from './bnp';
+import { EMPTY_PLAN, prepareModel } from './model';
 
 export class SolverError extends Schema.TaggedError<SolverError>()('SolverError', { message: Schema.String }) {}
 
 const solverError = (cause: unknown) => new SolverError({ message: cause instanceof Error ? cause.message : String(cause) });
 
-export const solveWith = Effect.fn('solveWith')(function* (highs: Highs, input: SolveInput) {
-  const model = yield* Effect.try({ try: () => buildModel(input), catch: solverError });
-  if (!model) return EMPTY_PLAN;
+/** What a running solve reports: its bounds, and each better plan it finds. */
+export type SolveEvent = SolveProgress | { readonly _tag: 'Incumbent'; readonly plan: Plan };
 
-  const solution = yield* Effect.try({
+export type WorkerResponse = SolveEvent | { readonly _tag: 'Solved'; readonly plan: Plan } | { readonly _tag: 'Failed'; readonly message: string };
+
+/** Settles a solve from a worker response; progress events go to `onEvent`. */
+export const handleResponse =
+  (onEvent: (event: SolveEvent) => void, resume: (result: Effect.Effect<Plan, SolverError>) => void) => (response: WorkerResponse) => {
+    switch (response._tag) {
+      case 'Solved':
+        return resume(Effect.succeed(response.plan));
+      case 'Failed':
+        return resume(Effect.fail(new SolverError({ message: response.message })));
+      default:
+        return onEvent(response);
+    }
+  };
+
+export const solveWith = Effect.fn('solveWith')(function* (
+  highs: Highs,
+  input: SolveInput,
+  onEvent: (event: SolveEvent) => void = () => undefined,
+) {
+  const prepared = yield* Effect.try({ try: () => prepareModel(input), catch: solverError });
+  if (!prepared) return EMPTY_PLAN;
+  const { timeLimitSec } = input.options;
+
+  const outcome = yield* Effect.try({
     try: () =>
-      highs.solve(model.lp, {
-        time_limit: input.timeLimitSec,
-        mip_rel_gap: 0,
-        // On captured carts presolve cost more than it saved (30s vs 59s, 8s vs 10s).
-        presolve: 'off',
-        output_flag: false,
+      solveBranchAndPrice(highs, prepared, timeLimitSec, {
+        onProgress: (elapsedSec, best, floor) =>
+          onEvent({
+            _tag: 'Solving',
+            elapsedSec,
+            reportedAt: Date.now(),
+            timeLimitSec,
+            best,
+            floor,
+          }),
+        onIncumbent: (plan) => onEvent({ _tag: 'Incumbent', plan }),
       }),
     catch: solverError,
   });
 
-  let status: Plan['status'];
-  switch (solution.Status) {
-    case 'Optimal':
-      status = 'optimal';
-      break;
-    case 'Time limit reached':
-      status = 'feasible';
-      break;
-    default:
-      return yield* new SolverError({ message: `Solver failed: ${solution.Status}` });
+  switch (outcome._tag) {
+    case 'Plan':
+      return outcome.plan;
+    case 'NoPlan':
+      return yield* new SolverError({ message: 'Solver hit the time limit before finding any plan.' });
   }
-
-  const columns: Partial<Record<string, { Primal?: number }>> = solution.Columns;
-  // A time-limited solve without an incumbent reports no primal values.
-  if (columns['m0']?.Primal === undefined) {
-    return yield* new SolverError({ message: 'Solver hit the time limit before finding any plan.' });
-  }
-  return decodePlan(model, (name) => columns[name]?.Primal ?? 0, status);
 });

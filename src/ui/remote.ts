@@ -20,6 +20,8 @@ const COMMANDS = [
   'excludeSeller',
   'optimize',
   'cancel',
+  'useBestPlan',
+  'keepSolving',
   'apply',
   'showCart',
   'dismissError',
@@ -106,6 +108,11 @@ export function connectOptimizer(tabId: number | null): Optimizer {
     <K extends CommandName>(method: K) =>
     (...args: Parameters<Engine[K]>) =>
       send({ method, args } as Command);
+  /** Takes no arguments, so it can be an `onClick` directly: the React event it would get cannot be serialized. */
+  const nullary =
+    <K extends CommandName>(method: K & (Parameters<Engine[K]> extends [] ? K : never)) =>
+    () =>
+      send({ method, args: [] } as Command);
 
   return {
     getState: () => state,
@@ -115,16 +122,18 @@ export function connectOptimizer(tabId: number | null): Optimizer {
     },
     findTabs: () => browser.tabs.query({ url: TCGPLAYER_TABS }),
     connect: command('connect'),
-    openCartTab: command('openCartTab'),
-    reloadCart: command('reloadCart'),
+    openCartTab: nullary('openCartTab'),
+    reloadCart: nullary('reloadCart'),
     setPinned: command('setPinned'),
     setQuantity: command('setQuantity'),
     setOptions: command('setOptions'),
     excludeSeller: command('excludeSeller'),
-    optimize: command('optimize'),
-    cancel: command('cancel'),
+    optimize: nullary('optimize'),
+    cancel: nullary('cancel'),
+    useBestPlan: nullary('useBestPlan'),
+    keepSolving: command('keepSolving'),
     apply: command('apply'),
-    showCart: command('showCart'),
-    dismissError: command('dismissError'),
+    showCart: nullary('showCart'),
+    dismissError: nullary('dismissError'),
   };
 }
