@@ -66,7 +66,7 @@ export function transition(state: State, event: Event): State {
       }
     case 'PinsChanged':
       return state._tag === 'Editing' || state._tag === 'Planned'
-        ? { _tag: 'Loading', message: 'Updating printings…', session: { ...state.session, pins: event.pins } }
+        ? { _tag: 'Loading', message: 'Updating printings…', session: state.session }
         : state;
     case 'Loaded':
       return state._tag === 'Loading' ? { _tag: 'Editing', session: event.session, error: null } : state;
@@ -79,7 +79,9 @@ export function transition(state: State, event: Event): State {
           }
         : state;
     case 'OptionsChanged':
-      return state._tag === 'Editing' || state._tag === 'Planned' ? { ...state, session: { ...state.session, options: event.options } } : state;
+      return state._tag === 'Editing' || state._tag === 'Planned'
+        ? { _tag: 'Editing', session: { ...state.session, options: event.options }, error: null }
+        : state;
     case 'OptimizeStarted':
       return state._tag === 'Editing' || state._tag === 'Planned' ? { _tag: 'Optimizing', session: state.session, progress: null } : state;
     case 'ProgressMade':

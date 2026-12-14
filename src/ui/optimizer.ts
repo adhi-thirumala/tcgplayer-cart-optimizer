@@ -4,6 +4,7 @@ import { buildRequirements } from '@/catalog';
 import type { CartLine, Listing, Plan, ProductId, Progress, Requirement, Seller, SellerId, SolveInput, SolveOptions } from '@/core/domain';
 import { portClientProtocol } from '@/core/port-rpc';
 // Not '@/solver': its index starts the solver worker, which would pull the worker (and its inlined WebAssembly) into the background bundle.
+import { warmSolverHost } from '@/solver/host';
 import { evaluateCart, planToCartAdds } from '@/solver/model';
 import type { SolveEvent, SolverError } from '@/solver/solve';
 import { cardPrintings } from '@/tcgdex';
@@ -18,9 +19,11 @@ const LOST_CONNECTION =
 const CART_API = '*://mpgateway.tcgplayer.com/v1/cart/*';
 /** A page that edits the cart sends a burst of requests; wait for it to settle before reading the cart. */
 const CART_SETTLE_MS = 500;
+/** Grace window after `apply` finishes so late `webRequest.onCompleted` callbacks from our own cart writes are ignored. */
+const APPLY_GRACE_MS = 250;
 
 const cartKey = (cart: readonly CartLine[]) =>
-  JSON.stringify(cart.map((l) => [l.productId, l.sellerId, l.printing, l.quantity, l.price]).toSorted());
+  JSON.stringify(cart.map((l) => [l.productId, l.sellerId, l.printing, l.quantity, l.price, l.direct]).toSorted());
 
 type TcgClient = RpcClient.RpcClient<RpcGroup.Rpcs<typeof TcgRpcs>, RpcClientError.RpcClientError>;
 
@@ -46,15 +49,31 @@ const openConnection = (tabId: number) =>
     return { tabId, client, isClosed: () => closed, close: Scope.close(scope, Exit.void) } satisfies Connection;
   });
 
-const waitForTabLoad = (tabId: number) =>
+const waitForTabLoad = (tabId: number, acceptAlreadyComplete = true) =>
   Effect.callback<void>((resume) => {
-    const listener = (id: number, info: { status?: string }) => {
-      if (id !== tabId || info.status !== 'complete') return;
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
       browser.tabs.onUpdated.removeListener(listener);
       resume(Effect.void);
     };
+    const listener = (id: number, info: { status?: string }) => {
+      if (id === tabId && info.status === 'complete') finish();
+    };
     browser.tabs.onUpdated.addListener(listener);
-    return Effect.sync(() => browser.tabs.onUpdated.removeListener(listener));
+    if (acceptAlreadyComplete) {
+      void browser.tabs.get(tabId).then(
+        (tab) => {
+          if (tab.status === 'complete') finish();
+        },
+        () => undefined,
+      );
+    }
+    return Effect.sync(() => {
+      done = true;
+      browser.tabs.onUpdated.removeListener(listener);
+    });
   });
 
 /** A lost tab sends the user to the tab picker, because reloading the cart cannot reach it. Any other failure is shown as an error. */
@@ -102,13 +121,24 @@ export type Solve = (input: SolveInput, onEvent: (event: SolveEvent) => void) =>
  * Each command starts at most one job; a new job interrupts the one before
  * it. Jobs report what happens as machine events.
  */
-export function createOptimizer(solve: Solve): Engine {
+export function createOptimizer(solve: Solve, warm: () => void = warmSolverHost): Engine {
   let state = initialState;
   const listeners = new Set<() => void>();
+  /** The running solve's best plan so far, which `useBestPlan` takes. */
+  let incumbent: Plan | null = null;
   const dispatch = (event: Event) =>
     Effect.sync(() => {
+      const prev = state;
       const next = transition(state, event);
       if (next === state) return;
+      if (
+        event._tag === 'OptimizeStarted' ||
+        event._tag === 'PlanReady' ||
+        event._tag === 'Cancelled' ||
+        (prev._tag === 'Optimizing' && next._tag !== 'Optimizing')
+      ) {
+        incumbent = null;
+      }
       state = next;
       for (const listener of listeners) listener();
       if (cartDirty && sessionOf(state)) scheduleCartCheck();
@@ -146,8 +176,6 @@ export function createOptimizer(solve: Solve): Engine {
   /** Listings per product for one condition set, so a re-solve fetches only products not seen yet. */
   let listingCache = { conditions: '', byProduct: new Map<ProductId, Listing[]>() };
   const reportProgress = (progress: Progress) => dispatch({ _tag: 'ProgressMade', progress });
-  /** The running solve's best plan so far, which `useBestPlan` takes. */
-  let incumbent: Plan | null = null;
 
   const ensureSellers = (sellerIds: readonly SellerId[], onProgress: (progress: Progress) => Effect.Effect<void>) =>
     Effect.gen(function* () {
@@ -175,7 +203,7 @@ export function createOptimizer(solve: Solve): Engine {
     Effect.gen(function* () {
       const [pins, options] = yield* Effect.all([loadPins, loadOptions], { concurrency: 'unbounded' });
       yield* ensureSellers(
-        cart.map((l) => l.sellerId),
+        cart.filter((l) => !l.direct).map((l) => l.sellerId),
         () => Effect.void,
       );
       yield* dispatch({ _tag: 'LoadStarted', message: 'Finding interchangeable printings…' });
@@ -198,7 +226,7 @@ export function createOptimizer(solve: Solve): Engine {
       yield* dispatch({ _tag: 'ConnectStarted' });
       if (connection) yield* connection.close;
       connection = null;
-      if (reload) yield* Effect.all([waitForTabLoad(tabId), Effect.promise(() => browser.tabs.reload(tabId))], { concurrency: 'unbounded' });
+      if (reload) yield* Effect.all([waitForTabLoad(tabId, false), Effect.promise(() => browser.tabs.reload(tabId))], { concurrency: 'unbounded' });
       connection = yield* openConnection(tabId);
       yield* loadCart;
     });
@@ -214,6 +242,7 @@ export function createOptimizer(solve: Solve): Engine {
         return quantity > 0 ? [{ ...r, quantity }] : [];
       });
       yield* dispatch({ _tag: 'OptimizeStarted' });
+      if (requirements.length > 0) warm();
 
       const conditions = options.conditions.toSorted().join('|');
       if (listingCache.conditions !== conditions) listingCache = { conditions, byProduct: new Map() };
@@ -226,11 +255,14 @@ export function createOptimizer(solve: Solve): Engine {
         for (const id of missing) byProduct.set(id, []);
         for (const listing of fetched) byProduct.get(listing.productId)?.push(listing);
       }
-      const listings = productIds.flatMap((id) => byProduct.get(id) ?? []);
-      yield* ensureSellers(
-        listings.map((l) => l.sellerId),
-        reportProgress,
-      );
+      const allListings = productIds.flatMap((id) => byProduct.get(id) ?? []);
+      const listings = options.includeDirect ? allListings : allListings.filter((l) => !l.direct);
+      const excludedKeys = new Set(options.excludedSellers.map((s) => s.key));
+      const neededSellerIds = new Set<SellerId>();
+      for (const l of listings) {
+        if (!l.direct && !excludedKeys.has(l.sellerKey)) neededSellerIds.add(l.sellerId);
+      }
+      yield* ensureSellers([...neededSellerIds], reportProgress);
 
       // The plan resumed from stays takeable until the solver finds a better one.
       incumbent = resume?.start ?? null;
@@ -239,7 +271,16 @@ export function createOptimizer(solve: Solve): Engine {
         _tag: 'ProgressMade',
         progress: { _tag: 'Solving', elapsedSec: 0, reportedAt: Date.now(), timeLimitSec: options.timeLimitSec, best: startTotal, floor: null },
       });
-      const input = { requirements, listings, sellers: [...sellers.values()], options, ...(resume && { start: resume.start }) };
+      const inputSellerIds = new Set(neededSellerIds);
+      if (resume) {
+        for (const order of resume.start.orders) inputSellerIds.add(order.seller.sellerId);
+      }
+      const inputSellers: Seller[] = [];
+      for (const id of inputSellerIds) {
+        const seller = sellers.get(id);
+        if (seller) inputSellers.push(seller);
+      }
+      const input = { requirements, listings, sellers: inputSellers, options, ...(resume && { start: resume.start }) };
       const plan = yield* solve(input, (event) => {
         if (event._tag === 'Incumbent') incumbent = event.plan;
         else Effect.runSync(dispatch({ _tag: 'ProgressMade', progress: event }));
@@ -258,6 +299,7 @@ export function createOptimizer(solve: Solve): Engine {
    * it to finish; the extension's own writes while applying are ignored.
    */
   let cartDirty = false;
+  let applyFinishedAt = 0;
   let cartTimer: ReturnType<typeof setTimeout> | undefined;
   const checkCart = () => {
     if (!cartDirty || !connection || !sessionOf(state)) return;
@@ -282,7 +324,15 @@ export function createOptimizer(solve: Solve): Engine {
   browser.webRequest.onCompleted.addListener(
     (request) => {
       // `validatecart?` (what `ReadCart` sends) and summary GETs only read the cart.
-      if (state._tag === 'Applying' || request.method === 'GET' || request.statusCode >= 400 || /\/validatecart\?/.test(request.url)) return;
+      if (
+        state._tag === 'Applying' ||
+        Date.now() - applyFinishedAt < APPLY_GRACE_MS ||
+        request.method === 'GET' ||
+        request.statusCode >= 400 ||
+        /\/validatecart\?/.test(request.url)
+      ) {
+        return;
+      }
       cartDirty = true;
       if (sessionOf(state)) scheduleCartCheck();
     },
@@ -304,15 +354,21 @@ export function createOptimizer(solve: Solve): Engine {
     busy: () =>
       state._tag === 'Loading' || state._tag === 'Optimizing' || state._tag === 'Applying' || (state._tag === 'Connecting' && started),
     connect: (tabId, reload) => run(connect(tabId, reload)),
-    openCartTab: () =>
+    openCartTab: () => {
+      started = true;
+      Effect.runSync(dispatch({ _tag: 'ConnectStarted' }));
       run(
         Effect.gen(function* () {
           const tab = yield* Effect.promise(() => browser.tabs.create({ url: CART_URL, active: false }));
-          if (tab.id === undefined) return;
+          if (tab.id === undefined) {
+            yield* dispatch({ _tag: 'Failed', error: 'Could not open a TCGplayer cart tab.' });
+            return;
+          }
           yield* waitForTabLoad(tab.id);
           yield* connect(tab.id, false);
         }),
-      ),
+      );
+    },
     reloadCart: () => run(loadCart),
     setPinned: (productId, pinned) => {
       const session = sessionOf(state);
@@ -323,8 +379,8 @@ export function createOptimizer(solve: Solve): Engine {
       run(
         Effect.gen(function* () {
           yield* dispatch({ _tag: 'PinsChanged', pins });
-          yield* savePins(pins);
           const catalog = yield* catalogFor({ cart: session.cart, pins });
+          yield* savePins(pins);
           yield* dispatch({ _tag: 'Loaded', session: { ...session, pins, catalog, quantities: new Map() } });
         }),
       );
@@ -345,12 +401,18 @@ export function createOptimizer(solve: Solve): Engine {
       if (state._tag !== 'Planned' || state.plan.status !== 'feasible' || !Number.isFinite(seconds)) return;
       run(optimize(state.session, { start: state.plan, timeLimitSec: Math.max(1, Math.round(seconds)) }));
     },
-    cancel: () => Effect.runFork(FiberHandle.clear(jobs).pipe(Effect.andThen(dispatch({ _tag: 'Cancelled' })))),
+    cancel: () => {
+      incumbent = null;
+      Effect.runFork(FiberHandle.clear(jobs).pipe(Effect.andThen(dispatch({ _tag: 'Cancelled' }))));
+    },
     useBestPlan: () => {
       const plan = incumbent;
-      if (state._tag === 'Optimizing' && plan) Effect.runFork(FiberHandle.clear(jobs).pipe(Effect.andThen(dispatch({ _tag: 'PlanReady', plan }))));
+      if (state._tag !== 'Optimizing' || !plan) return;
+      incumbent = null;
+      Effect.runFork(FiberHandle.clear(jobs).pipe(Effect.andThen(dispatch({ _tag: 'PlanReady', plan }))));
     },
-    apply: (plan) =>
+    apply: (plan) => {
+      if (state._tag !== 'Planned') return;
       run(
         Effect.gen(function* () {
           yield* dispatch({ _tag: 'ApplyStarted', plan });
@@ -359,7 +421,7 @@ export function createOptimizer(solve: Solve): Engine {
           const results = yield* collectProgress(client.AddToCart({ items: planToCartAdds(plan) }), reportProgress);
           const cart = yield* client.ReadCart();
           yield* ensureSellers(
-            cart.map((l) => l.sellerId),
+            cart.filter((l) => !l.direct).map((l) => l.sellerId),
             () => Effect.void,
           );
           // The cart now holds those listings, so their quantities and prices have moved.
@@ -371,8 +433,14 @@ export function createOptimizer(solve: Solve): Engine {
               ? Effect.failCause(cause)
               : dispatch(failureEvent(cause, ' Your cart may be partially updated; reload it on TCGplayer to check.')),
           ),
+          Effect.ensuring(
+            Effect.sync(() => {
+              applyFinishedAt = Date.now();
+            }),
+          ),
         ),
-      ),
+      );
+    },
     showCart: () => {
       if (connection) void browser.tabs.update(connection.tabId, { active: true, url: CART_URL });
     },

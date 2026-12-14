@@ -1,3 +1,4 @@
+import type { Progress, SolveProgress } from '@/core/domain';
 import type { Engine, Optimizer } from './optimizer';
 import { type State, initialState } from './machine';
 
@@ -7,6 +8,8 @@ const TCGPLAYER_TABS = '*://*.tcgplayer.com/*';
 const RETAIN_MS = 10 * 60_000;
 /** Chrome stops an idle service worker after 30 s; any extension API call resets that timer. */
 const HEARTBEAT_MS = 20_000;
+/** Coalescing interval for high-frequency progress updates sent to open UI pages. */
+const PROGRESS_COALESCE_MS = 64;
 
 /** Engine methods a page may call. Every one returns nothing, so calls are one-way messages. */
 const COMMANDS = [
@@ -28,6 +31,8 @@ const COMMANDS = [
 ] as const satisfies readonly (keyof Engine)[];
 type CommandName = (typeof COMMANDS)[number];
 type Command = { [K in CommandName]: { readonly method: K; readonly args: Parameters<Engine[K]> } }[CommandName];
+type ProgressPatch = { readonly _tag: 'ProgressPatch'; readonly progress: Progress | SolveProgress | null };
+type RemoteMessage = State | ProgressPatch;
 
 /** Ports carry JSON; the state holds Maps and Sets, so they are tagged on the way through. */
 const encode = (value: unknown) =>
@@ -42,6 +47,10 @@ export function serveOptimizer(engine: Engine) {
   const ports = new Set<Browser.runtime.Port>();
   let lastActive = Date.now();
   let heartbeat: ReturnType<typeof setInterval> | undefined;
+  let prevState = engine.getState();
+  let hasPendingProgress = false;
+  let pendingProgress: Progress | SolveProgress | null = null;
+  let progressTimer: ReturnType<typeof setTimeout> | undefined;
 
   const beat = () => {
     if (ports.size > 0 || engine.busy()) lastActive = Date.now();
@@ -57,10 +66,55 @@ export function serveOptimizer(engine: Engine) {
     heartbeat ??= setInterval(beat, HEARTBEAT_MS);
   };
 
+  const sendTo = (port: Browser.runtime.Port, message: string) => {
+    try {
+      port.postMessage(message);
+    } catch {
+      ports.delete(port);
+    }
+  };
+  const broadcast = (message: string) => {
+    for (const port of [...ports]) sendTo(port, message);
+  };
+
+  const clearPendingProgress = () => {
+    if (progressTimer !== undefined) {
+      clearTimeout(progressTimer);
+      progressTimer = undefined;
+    }
+    hasPendingProgress = false;
+    pendingProgress = null;
+  };
+  const flushProgress = () => {
+    progressTimer = undefined;
+    if (!hasPendingProgress) return;
+    const progress = pendingProgress;
+    hasPendingProgress = false;
+    pendingProgress = null;
+    if (ports.size === 0) return;
+    broadcast(encode({ _tag: 'ProgressPatch', progress } satisfies ProgressPatch));
+  };
+
   engine.subscribe(() => {
-    const message = encode(engine.getState());
-    for (const port of ports) port.postMessage(message);
+    const next = engine.getState();
+    const prev = prevState;
+    prevState = next;
     touch();
+    if (ports.size === 0) {
+      clearPendingProgress();
+      return;
+    }
+    const isProgressOnly =
+      (prev._tag === 'Optimizing' && next._tag === 'Optimizing' && prev.session === next.session) ||
+      (prev._tag === 'Applying' && next._tag === 'Applying' && prev.session === next.session && prev.plan === next.plan);
+    if (isProgressOnly) {
+      pendingProgress = next.progress;
+      hasPendingProgress = true;
+      progressTimer ??= setTimeout(flushProgress, PROGRESS_COALESCE_MS);
+      return;
+    }
+    clearPendingProgress();
+    broadcast(encode(next));
   });
 
   browser.runtime.onConnect.addListener((port) => {
@@ -74,9 +128,10 @@ export function serveOptimizer(engine: Engine) {
     });
     port.onDisconnect.addListener(() => {
       ports.delete(port);
+      if (ports.size === 0) clearPendingProgress();
       touch();
     });
-    port.postMessage(encode(engine.getState()));
+    sendTo(port, encode(engine.getState()));
   });
 }
 
@@ -95,7 +150,18 @@ export function connectOptimizer(tabId: number | null): Optimizer {
     let live = false;
     port.onMessage.addListener((message: string) => {
       live = true;
-      state = decode<State>(message);
+      const decoded = decode<RemoteMessage>(message);
+      if (decoded._tag === 'ProgressPatch') {
+        if (state._tag === 'Optimizing') {
+          state = { ...state, progress: decoded.progress };
+        } else if (state._tag === 'Applying' && decoded.progress?._tag !== 'Solving') {
+          state = { ...state, progress: decoded.progress };
+        } else {
+          return;
+        }
+      } else {
+        state = decoded;
+      }
       for (const listener of listeners) listener();
     });
     // A Firefox extension reload or a crashed service worker drops the port; reconnect unless it never worked.

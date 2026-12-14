@@ -132,6 +132,8 @@ export const SolveOptions = Schema.Struct({
   maxPackages: Schema.NullOr(Schema.Int),
   /** When the solver stops and returns its best plan so far. Options stored before this existed decode with the default. */
   timeLimitSec: Schema.Int.pipe(Schema.withDecodingDefaultKey(Effect.succeed(150))),
+  /** Include TCGplayer Direct listings ($50 free shipping). Options stored before this existed decode with the default. */
+  includeDirect: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
 });
 export type SolveOptions = typeof SolveOptions.Type;
 
@@ -141,6 +143,7 @@ export const DEFAULT_SOLVE_OPTIONS: SolveOptions = {
   excludedSellers: [],
   maxPackages: null,
   timeLimitSec: 150,
+  includeDirect: false,
 };
 
 export interface SolveInput {

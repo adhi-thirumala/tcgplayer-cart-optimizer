@@ -191,6 +191,7 @@ describe('solveWith', () => {
         [req('a', 1, [1]), req('b', 1, [2])],
         [listing(1, 1, 30, 1, direct), listing(2, 2, 25, 1, direct), listing(3, 1, 29), listing(4, 2, 24)],
         [seller(3, flat), seller(4, flat)],
+        { includeDirect: true },
       );
       expect(plan.orders.map((o) => o.seller.sellerId)).toEqual([DIRECT_SELLER.sellerId]);
       expect(plan.total).toBe(55);
@@ -201,10 +202,43 @@ describe('solveWith', () => {
     }),
   );
 
+  it.effect('excludes Direct listings by default unless includeDirect is enabled', () =>
+    Effect.gen(function* () {
+      const flat = { shipping: { _tag: 'Flat', price: 1.49 } } as const;
+      const direct = { direct: true, directStock: 5 };
+      const plan = yield* solve(
+        [req('a', 1, [1]), req('b', 1, [2])],
+        [listing(1, 1, 30, 1, direct), listing(2, 2, 25, 1, direct), listing(3, 1, 29), listing(4, 2, 24)],
+        [seller(3, flat), seller(4, flat)],
+      );
+      expect(plan.orders.map((o) => o.seller.sellerId)).not.toContain(DIRECT_SELLER.sellerId);
+      expect(plan.total).toBe(55.98);
+    }),
+  );
+
+  it.effect('keeps per-seller exact-cent pricing when one unrelated seller has a fractional-cent listing', () =>
+    Effect.gen(function* () {
+      const thresh = { shipping: { _tag: 'Threshold', under: 1.31, over: 0, threshold: 5 } } as const;
+      const plan = yield* solve(
+        [req('a', 2, [1]), req('b', 1, [2])],
+        [
+          // Seller 1 has a fractional-cent listing ($2.005) while Seller 2 is exact-cent and crosses $5 free shipping.
+          listing(1, 1, 2.005, 2),
+          listing(2, 1, 2.5, 2),
+          listing(2, 2, 0.5, 1),
+        ],
+        [seller(1, thresh), seller(2, thresh)],
+      );
+      expect(plan.status).toBe('optimal');
+      expect(plan.total).toBe(5.5);
+      expect(plan.orders.map((o) => o.seller.sellerId)).toEqual([2]);
+    }),
+  );
+
   it.effect('buys no more Direct copies of a SKU than Direct holds, across sellers', () =>
     Effect.gen(function* () {
       const direct = { direct: true, directStock: 2 };
-      const plan = yield* solve([req('a', 3, [1])], [listing(1, 1, 0.4, 2, direct), listing(2, 1, 0.4, 2, direct)], []);
+      const plan = yield* solve([req('a', 3, [1])], [listing(1, 1, 0.4, 2, direct), listing(2, 1, 0.4, 2, direct)], [], { includeDirect: true });
       expect(plan.orders.flatMap((o) => o.items).reduce((n, i) => n + i.quantity, 0)).toBe(2);
       expect(plan.shortfall).toEqual([{ requirementId: 'a', missing: 1 }]);
     }),
@@ -397,7 +431,7 @@ describe('solveWith', () => {
 
         const maxPackages = trial % 3 === 0 ? randInt(1, 3) : null;
         const oracle = solveOracle(requirements, listings, sellers, maxPackages);
-        const plan = yield* solve(requirements, listings, sellers, { maxPackages });
+        const plan = yield* solve(requirements, listings, sellers, { maxPackages, includeDirect: true });
 
         expect(plan.status).toBe('optimal');
         const planMissing = plan.shortfall.reduce((s, f) => s + f.missing, 0);
