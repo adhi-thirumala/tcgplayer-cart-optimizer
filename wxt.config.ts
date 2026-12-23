@@ -23,6 +23,8 @@ export default defineConfig({
               strict_min_version: '142.0',
               data_collection_permissions: { required: ['none'] },
             },
+            // AMO lists an add-on for Firefox for Android only when gecko_android is present.
+            gecko_android: { strict_min_version: '142.0' },
           },
         }
       : {

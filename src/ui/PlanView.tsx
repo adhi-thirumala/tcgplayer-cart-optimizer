@@ -100,35 +100,37 @@ export function PlanView({ plan, session, optimizer, busy }: { plan: Plan; sessi
                 {seller.sellerId === DIRECT_SELLER.sellerId ? 'Exclude Direct' : 'Exclude seller'}
               </button>
             </header>
-            <table>
-              <tbody>
-                {items.map((item) => (
-                  <tr key={item.listing.listingId}>
-                    <td className="num">{item.quantity}×</td>
-                    <td>
-                      <a href={productUrl(item.listing.productId)} target="_blank" rel="noreferrer">
-                        {labels.get(item.requirementId) ?? item.requirementId}
-                      </a>
-                      <span className="muted">
-                        {' '}
-                        · {item.listing.printing} · {item.listing.condition}
-                        {item.listing.direct && ` · from ${item.listing.sellerName}`}
-                      </span>
+            <div className="table-wrap">
+              <table>
+                <tbody>
+                  {items.map((item) => (
+                    <tr key={item.listing.listingId}>
+                      <td className="num">{item.quantity}×</td>
+                      <td>
+                        <a href={productUrl(item.listing.productId)} target="_blank" rel="noreferrer">
+                          {labels.get(item.requirementId) ?? item.requirementId}
+                        </a>
+                        <span className="muted">
+                          {' '}
+                          · {item.listing.printing} · {item.listing.condition}
+                          {item.listing.direct && ` · from ${item.listing.sellerName}`}
+                        </span>
+                      </td>
+                      <td className="num">{money(item.listing.price)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr>
+                    <td />
+                    <td>Subtotal + shipping</td>
+                    <td className="num">
+                      {money(subtotal)} + {shipping === 0 ? 'free' : money(shipping)}
                     </td>
-                    <td className="num">{money(item.listing.price)}</td>
                   </tr>
-                ))}
-              </tbody>
-              <tfoot>
-                <tr>
-                  <td />
-                  <td>Subtotal + shipping</td>
-                  <td className="num">
-                    {money(subtotal)} + {shipping === 0 ? 'free' : money(shipping)}
-                  </td>
-                </tr>
-              </tfoot>
-            </table>
+                </tfoot>
+              </table>
+            </div>
           </li>
         ))}
       </ol>

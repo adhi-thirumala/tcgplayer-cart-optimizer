@@ -1,6 +1,6 @@
 # TCGplayer Cart Optimizer
 
-A Chrome and Firefox extension that rebuilds your TCGplayer cart for the lowest total price,
+A Chrome and Firefox extension (including Firefox for Android 142+) that rebuilds your TCGplayer cart for the lowest total price,
 shipping included. Most sellers charge $1.49 under a $5 subtotal and ship free above it, so buying
 a whole cart from a few sellers usually costs far less than buying each card at its lowest price.
 
