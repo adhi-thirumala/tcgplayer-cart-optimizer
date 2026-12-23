@@ -1,14 +1,14 @@
-import { Cause, Effect, Exit, FiberHandle, Option, Predicate, Scope } from 'effect';
+import { Cause, Effect, Exit, FiberHandle, Option, Predicate, Scope, Stream } from 'effect';
 import { RpcClient, RpcClientError, type RpcGroup } from 'effect/rpc';
 import { buildRequirements } from '@/catalog';
-import type { CartLine, Plan, ProductId, Progress, Requirement, Seller, SellerId, SolveInput, SolveOptions } from '@/core/domain';
+import type { CartLine, Listing, Plan, Product, ProductId, Progress, Requirement, Seller, SellerId, SolveInput, SolveOptions } from '@/core/domain';
 import { portClientProtocol } from '@/core/port-rpc';
 // Not '@/solver': its index starts the solver worker, which would pull the worker (and its inlined WebAssembly) into the background bundle.
 import { warmSolverHost } from '@/solver/host';
 import { evaluateCart, planToCartAdds } from '@/solver/model';
 import type { SolveEvent, SolverError } from '@/solver/solve';
-import { cardPrintings } from '@/tcgdex';
-import { TCG_PORT, TcgRpcs, collectProgress } from '@/tcgplayer/rpcs';
+import { cardPrintings, cardPrintingsBatch } from '@/tcgdex';
+import { TCG_PORT, TcgRpcs, collectProgress, unpackListings, unpackSellers } from '@/tcgplayer/rpcs';
 import { type Event, type Session, type State, initialState, requirementQuantity, transition } from './machine';
 import { Market } from './market';
 import { loadOptions, loadPins, saveOptions, savePins } from './settings';
@@ -174,6 +174,8 @@ export function createOptimizer(solve: Solve, warm: () => void = warmSolverHost)
   });
 
   const sellers = new Map<SellerId, Seller>();
+  const productCache = new Map<ProductId, Product>();
+  const searchCache = new Map<string, readonly Product[]>();
   let market = new Market();
   const reportProgress = (progress: Progress) => dispatch({ _tag: 'ProgressMade', progress });
 
@@ -185,29 +187,62 @@ export function createOptimizer(solve: Solve, warm: () => void = warmSolverHost)
       for (const seller of yield* collectProgress(client.FetchSellers({ sellerIds: missing }), onProgress)) sellers.set(seller.sellerId, seller);
     });
 
+  const getProductsCached = (client: TcgClient, productIds: readonly ProductId[]) =>
+    Effect.gen(function* () {
+      const missing = [...new Set(productIds)].filter((id) => !productCache.has(id));
+      if (missing.length > 0) {
+        const fetched = yield* client.GetProducts({ productIds: missing });
+        for (const p of fetched) productCache.set(p.productId, p);
+      }
+      const out: Product[] = [];
+      for (const id of new Set(productIds)) {
+        const p = productCache.get(id);
+        if (p) out.push(p);
+      }
+      return out;
+    });
+
+  const searchProductsCached = (client: TcgClient, query: string) => {
+    const cached = searchCache.get(query);
+    if (cached) return Effect.succeed(cached);
+    return client.SearchProducts({ query }).pipe(
+      Effect.tap((results) =>
+        Effect.sync(() => {
+          searchCache.set(query, results);
+        }),
+      ),
+    );
+  };
+
   const catalogFor = (session: Pick<Session, 'cart' | 'pins'>) =>
     Effect.gen(function* () {
       const client = yield* tcg;
       return yield* buildRequirements(
         session.cart,
         {
-          getProducts: (productIds) => client.GetProducts({ productIds }),
-          searchProducts: (query) => client.SearchProducts({ query }),
+          getProducts: (productIds) => getProductsCached(client, productIds),
+          searchProducts: (query) => searchProductsCached(client, query),
           cardPrintings,
+          cardPrintingsBatch,
         },
         session.pins,
       );
     });
 
-  const loadSession = (cart: readonly CartLine[]) =>
+  const loadSession = (cart: readonly CartLine[], preloaded?: readonly [ReadonlySet<ProductId>, SolveOptions]) =>
     Effect.gen(function* () {
-      const [pins, options] = yield* Effect.all([loadPins, loadOptions], { concurrency: 'unbounded' });
-      yield* ensureSellers(
-        cart.filter((l) => !l.direct).map((l) => l.sellerId),
-        () => Effect.void,
-      );
+      const [pins, options] = preloaded ?? (yield* Effect.all([loadPins, loadOptions], { concurrency: 'unbounded' }));
       yield* dispatch({ _tag: 'LoadStarted', message: 'Finding interchangeable printings…' });
-      const catalog = yield* catalogFor({ cart, pins });
+      const [, catalog] = yield* Effect.all(
+        [
+          ensureSellers(
+            cart.filter((l) => !l.direct).map((l) => l.sellerId),
+            () => Effect.void,
+          ),
+          catalogFor({ cart, pins }),
+        ],
+        { concurrency: 'unbounded' },
+      );
       yield* dispatch({
         _tag: 'Loaded',
         session: { cart, cost: cart.length > 0 ? evaluateCart(cart, sellers) : null, catalog, quantities: new Map(), pins, options },
@@ -216,9 +251,11 @@ export function createOptimizer(solve: Solve, warm: () => void = warmSolverHost)
 
   const loadCart = Effect.gen(function* () {
     cartDirty = false;
+    searchCache.clear();
     yield* dispatch({ _tag: 'LoadStarted', message: 'Reading your cart…' });
     const client = yield* tcg;
-    yield* loadSession(yield* client.ReadCart());
+    const [cart, pins, options] = yield* Effect.all([client.ReadCart(), loadPins, loadOptions], { concurrency: 'unbounded' });
+    yield* loadSession(cart, [pins, options]);
   });
 
   const connect = (tabId: number, reload: boolean) =>
@@ -248,8 +285,37 @@ export function createOptimizer(solve: Solve, warm: () => void = warmSolverHost)
       const missing = market.missing(productIds, options.conditions);
       if (missing.length > 0) {
         const client = yield* tcg;
-        const fetched = yield* collectProgress(client.FetchListings({ productIds: missing, conditions: options.conditions }), reportProgress);
-        market.store(missing, options.conditions, fetched);
+        const fetchedListings: Listing[] = [];
+        let completed = false;
+        yield* client
+          .FetchMarket({
+            productIds: missing,
+            conditions: options.conditions,
+            knownSellerIds: [...sellers.keys()],
+            excludedSellerKeys: options.excludedSellers.map((s) => s.key),
+          })
+          .pipe(
+            Stream.runForEach((event) => {
+              switch (event._tag) {
+                case 'Progress':
+                  return reportProgress(event);
+                case 'ProductListings':
+                  return Effect.sync(() => {
+                    for (const row of unpackListings(event.rows)) fetchedListings.push(row);
+                  });
+                case 'SellerBatch':
+                  return Effect.sync(() => {
+                    for (const seller of unpackSellers(event.rows)) sellers.set(seller.sellerId, seller);
+                  });
+                case 'Done':
+                  return Effect.sync(() => {
+                    completed = true;
+                  });
+              }
+            }),
+          );
+        if (!completed) return yield* Effect.die('market stream ended without a result');
+        market.store(missing, options.conditions, fetchedListings);
       }
       const { listings, neededSellerIds } = market.select(productIds, options);
       yield* ensureSellers(neededSellerIds, reportProgress);

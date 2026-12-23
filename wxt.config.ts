@@ -7,7 +7,7 @@ export default defineConfig({
     name: 'TCGplayer Cart Optimizer',
     description:
       'Rebuild your TCGplayer cart for the lowest total price, including each seller’s free-shipping threshold.',
-    // Chrome solves in an offscreen document; Firefox's background page can start the solver worker itself.
+    // Chrome hosts solver workers offscreen; Firefox uses an iframe in its background page.
     // webRequest (observe only) notices cart edits made on TCGplayer so the optimizer can reload the cart.
     permissions: browser === 'firefox' ? ['storage', 'webRequest'] : ['storage', 'webRequest', 'offscreen'],
     host_permissions: ['*://*.tcgplayer.com/*'],
@@ -26,6 +26,12 @@ export default defineConfig({
             },
           },
         }
-      : {}),
+      : {
+          minimum_chrome_version: '140',
+          // Cross-origin isolation lets the solver workers share memory (src/solver/team.ts).
+          // Extension pages load no cross-origin subresources; the background is a service worker.
+          cross_origin_embedder_policy: { value: 'require-corp' },
+          cross_origin_opener_policy: { value: 'same-origin' },
+        }),
   }),
 });

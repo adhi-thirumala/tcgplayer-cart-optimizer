@@ -8,6 +8,12 @@ import { storage } from '#imports';
  * printings only, "None" versus an empty weakness.
  */
 const API = 'https://api.tcgdex.net/v2/en';
+const GRAPHQL = 'https://api.tcgdex.net/v2/graphql';
+const GRAPHQL_BATCH = 20;
+const CARD_FIELDS =
+  'id localId name category set { cardCount { official } } hp types stage ' +
+  'abilities { type name effect } attacks { cost name damage effect } ' +
+  'weaknesses { type value } resistances { type value } retreat trainerType energyType effect';
 
 export class TcgdexError extends Schema.TaggedError<TcgdexError>()('TcgdexError', { message: Schema.String }) {}
 
@@ -89,25 +95,109 @@ export function unpackCard(id: string, value: unknown) {
   return decodeCard(card);
 }
 
-const card = (id: string) =>
-  Effect.gen(function* () {
-    const stored = unpackCard(id, yield* Effect.promise(() => storage.getItem<unknown>(cardKey(id))));
-    if (Option.isSome(stored)) return stored.value;
-    const fetched = yield* getJson(`/cards/${encodeURIComponent(id)}`, DexCard);
-    yield* Effect.promise(() => storage.setItem(cardKey(id), packCard(fetched)));
-    return fetched;
-  });
+const saveCards = (cards: readonly DexCard[]) =>
+  cards.length === 0
+    ? Effect.void
+    : Effect.promise(() => storage.setItems(cards.map((c) => ({ key: cardKey(c.id), value: packCard(c) })))).pipe(
+        Effect.ignore,
+      );
 
 /** New printings appear with each set, so name lookups are kept only while the background runs. */
 const briefs = new Map<string, readonly Brief[]>();
+const byName = new Map<string, readonly DexCard[]>();
 
 /** Full cards from a TCGdex name search (substring, so the caller filters) that `wanted` accepts. */
 export const cardPrintings = (name: string, wanted: (card: Brief) => boolean) =>
   Effect.gen(function* () {
+    const cached = byName.get(name);
+    if (cached) return cached.filter(wanted);
     let found = briefs.get(name);
     if (!found) {
       found = yield* getJson(`/cards?name=${encodeURIComponent(name)}`, Brief);
       briefs.set(name, found);
     }
-    return yield* Effect.forEach(found.filter(wanted), (b) => card(b.id), { concurrency: 4 });
+    const ids = [...new Set(found.filter(wanted).map((b) => b.id))];
+    if (ids.length === 0) return [] as DexCard[];
+    const stored = yield* Effect.promise(() => storage.getItems(ids.map(cardKey)));
+    const resolved = new Map<string, DexCard>();
+    const missing: string[] = [];
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i]!;
+      const card = unpackCard(id, stored[i]?.value);
+      if (Option.isSome(card)) resolved.set(id, card.value);
+      else missing.push(id);
+    }
+    if (missing.length > 0) {
+      const fetched = yield* Effect.forEach(missing, (id) => getJson(`/cards/${encodeURIComponent(id)}`, DexCard), {
+        concurrency: 8,
+      });
+      for (const c of fetched) resolved.set(c.id, c);
+      yield* saveCards(fetched);
+    }
+    return ids.flatMap((id) => {
+      const c = resolved.get(id);
+      return c ? [c] : [];
+    });
+  });
+
+const fetchGraphqlChunk = (names: readonly string[]) =>
+  Effect.tryPromise({
+    try: async () => {
+      const aliases = names.map((name, i) => `c${i}: cards(filters: { name: ${JSON.stringify(name)} }) { ${CARD_FIELDS} }`).join(' ');
+      const response = await fetch(GRAPHQL, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query: `{ ${aliases} }` }),
+      });
+      if (!response.ok) throw new Error(`TCGdex GraphQL answered ${response.status}`);
+      const json = (await response.json()) as { data?: Record<string, unknown>; errors?: unknown[] };
+      if ((Array.isArray(json.errors) && json.errors.length > 0) || !json.data || typeof json.data !== 'object') {
+        throw new Error('TCGdex GraphQL returned errors or no data');
+      }
+      return json.data;
+    },
+    catch: (cause) => new TcgdexError({ message: cause instanceof Error ? cause.message : String(cause) }),
+  });
+
+/**
+ * Fetches every printing for a batch of card names in a few GraphQL requests
+ * instead of one REST brief + N individual card requests per name.
+ */
+export const cardPrintingsBatch = (names: readonly string[]) =>
+  Effect.gen(function* () {
+    const out = new Map<string, readonly DexCard[]>();
+    const missing: string[] = [];
+    for (const name of new Set(names)) {
+      const cached = byName.get(name);
+      if (cached) out.set(name, cached);
+      else missing.push(name);
+    }
+    if (missing.length === 0) return out;
+    const chunks = Array.from({ length: Math.ceil(missing.length / GRAPHQL_BATCH) }, (_, i) =>
+      missing.slice(i * GRAPHQL_BATCH, (i + 1) * GRAPHQL_BATCH),
+    );
+    const results = yield* Effect.forEach(chunks, fetchGraphqlChunk, { concurrency: 4 });
+    const toSave = new Map<string, DexCard>();
+    for (let c = 0; c < chunks.length; c++) {
+      const chunk = chunks[c]!;
+      const data = results[c]!;
+      for (let i = 0; i < chunk.length; i++) {
+        const name = chunk[i]!;
+        const raw = data[`c${i}`];
+        const cards: DexCard[] = [];
+        if (Array.isArray(raw)) {
+          for (const item of raw) {
+            const decoded = decodeCard(item);
+            if (Option.isSome(decoded)) {
+              cards.push(decoded.value);
+              toSave.set(decoded.value.id, decoded.value);
+            }
+          }
+        }
+        byName.set(name, cards);
+        out.set(name, cards);
+      }
+    }
+    yield* saveCards([...toSave.values()]);
+    return out;
   });

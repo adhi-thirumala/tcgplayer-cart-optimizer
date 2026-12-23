@@ -1,15 +1,21 @@
 /**
  * Synthetic marketplace, sized like check-cart70.ts. No network, browser or cart snapshot needed.
  * bun scripts/bench-solver.ts [--size=35] [--sellers=13000] [--seed=42] [--seconds=2] [--prices=bulk|mixed|rare] [--packages=3]
+ *   [--threads=1] [--repeats=1]
+ * Like the extension's warm workers, every thread solves a small market first. `--threads=N` adds N - 1
+ * follower threads (bench-follower.ts); `--repeats` solves the same packed market again and reports each time.
  */
 import { strict as assert } from 'node:assert';
-import { Effect } from 'effect';
+import { writeFileSync } from 'node:fs';
+import { Worker } from 'node:worker_threads';
 import highsLoader from 'highs';
 import {
   DEFAULT_SOLVE_OPTIONS, type Listing, type Plan, ProductId, type Requirement, type Seller, SellerId, SellerKey, Sku,
 } from '../src/core/domain';
-import { cents, prepareModel, shippingFor } from '../src/solver/model';
-import { solvePrepared } from '../src/solver/solve';
+import { warmKernel } from '../src/solver/bridge';
+import { cents, type PackedMarket, packMarket, shippingFor } from '../src/solver/model';
+import { runJob, type SolveEvent, tracker } from '../src/solver/solve';
+import { createTeam } from '../src/solver/team';
 
 const args = new URLSearchParams(process.argv.slice(2).map((s) => s.replace(/^--/, '')).join('&'));
 const size = Number(args.get('size') ?? 35);
@@ -17,8 +23,11 @@ const shops = Number(args.get('sellers') ?? 13000);
 const seconds = Number(args.get('seconds') ?? 2);
 const prices = args.get('prices') ?? 'mixed';
 const maxPackages = args.has('packages') ? Number(args.get('packages')) : null;
+const threads = Number(args.get('threads') ?? 1);
+const repeats = Number(args.get('repeats') ?? 1);
 let seed = Number(args.get('seed') ?? 42);
 assert(Number.isInteger(size) && size > 0 && Number.isInteger(shops) && shops > 0 && seconds > 0);
+assert(Number.isInteger(threads) && threads > 0 && Number.isInteger(repeats) && repeats > 0);
 assert(['bulk', 'mixed', 'rare'].includes(prices));
 const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
 
@@ -78,20 +87,53 @@ function validate(plan: Plan) {
 }
 
 const highs = await highsLoader();
-const cpu = process.cpuUsage();
-const start = performance.now();
-const prepared = prepareModel({ requirements, listings, sellers, options: { ...DEFAULT_SOLVE_OPTIONS, timeLimitSec: seconds, maxPackages } })!;
-const ready = performance.now();
-const improvements: [number, number][] = [];
-let floor: number | null = null;
-const plan = await Effect.runPromise(solvePrepared(highs, prepared, seconds, (e) => {
-  if (e._tag === 'Incumbent') improvements.push([Math.round(performance.now() - ready), e.plan.total]);
-  else floor = e.floor;
+const followers = await Promise.all(Array.from({ length: threads - 1 }, () => {
+  const { promise, resolve } = Promise.withResolvers<Worker>();
+  const worker = new Worker(new URL('./bench-follower.ts', import.meta.url));
+  worker.once('message', () => resolve(worker));
+  return promise;
 }));
-const end = performance.now();
-const { user, system } = process.cpuUsage(cpu);
-const peakMiB = Math.round(process.resourceUsage().maxRSS / 1024);
-validate(plan);
-console.log(JSON.stringify({ prices, copies: requirements.reduce((s, r) => s + r.quantity, 0), listings: count, shops,
-  kept: prepared.sellers.length, prepMs: Math.round(ready - start), searchMs: Math.round(end - ready), cpuMs: Math.round((user + system) / 1000),
-  peakMiB, improvements, floor, total: plan.total, status: plan.status, missing: plan.shortfall.length, packages: plan.orders.length }));
+warmKernel();
+
+/** Solves like the extension: followers' incumbents count once every member is done. */
+function solve(packed: PackedMarket, onEvent: (event: SolveEvent) => void) {
+  const track = tracker(packed, seconds, onEvent);
+  if (followers.length === 0) return Promise.resolve(track.finish(runJob(highs, track.job, track.accept)));
+  const team = createTeam(packed.words, followers.length, track.job.start);
+  const done = Promise.all(followers.map((worker) => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const listen = (data: number[] | 'done') => {
+      if (data !== 'done') return track.accept({ _tag: 'Pairs', pairs: data });
+      worker.off('message', listen);
+      resolve();
+    };
+    worker.on('message', listen);
+    return promise;
+  }));
+  for (const worker of followers) worker.postMessage(team);
+  const proven = runJob(highs, track.job, track.accept, team);
+  return done.then(() => track.finish(proven));
+}
+
+for (let run = 0; run < repeats; run++) {
+  const cpu = process.cpuUsage();
+  const start = performance.now();
+  const packed = packMarket({ requirements, listings, sellers, options: { ...DEFAULT_SOLVE_OPTIONS, timeLimitSec: seconds, maxPackages } })!;
+  const ready = performance.now();
+  // The native harness (solver/examples/bench.rs) replays this exact input.
+  if (args.has('dump')) writeFileSync(args.get('dump')!, packed.words);
+  const improvements: [number, number][] = [];
+  let floor: number | null = null;
+  const plan = await solve(packed, (e) => {
+    if (e._tag === 'Incumbent') improvements.push([Math.round(performance.now() - ready), e.plan.total]);
+    else floor = e.floor;
+  });
+  const end = performance.now();
+  const { user, system } = process.cpuUsage(cpu);
+  const peakMiB = Math.round(process.resourceUsage().maxRSS / 1024);
+  validate(plan);
+  console.log(JSON.stringify({ prices, copies: requirements.reduce((s, r) => s + r.quantity, 0), listings: count, shops, threads,
+    packMs: Math.round(ready - start), solveMs: Math.round(end - ready), cpuMs: Math.round((user + system) / 1000),
+    peakMiB, improvements, floor, total: plan.total, status: plan.status, missing: plan.shortfall.length, packages: plan.orders.length }));
+}
+for (const worker of followers) worker.terminate();

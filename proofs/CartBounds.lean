@@ -1,7 +1,7 @@
 import Std
 
 /-!
-Integer-cent pruning for `src/solver/residual.ts`. A branch has already chosen
+Integer-cent pruning for `solver/src/residual.rs` and `solver/src/allocate.rs`. A branch has already chosen
 its shops and shipping tiers. Stock is expanded into individual copies, so a
 sublist enforces both integrality and availability. A repeated card ID in the
 demand list represents another required copy. Credits can be any signed

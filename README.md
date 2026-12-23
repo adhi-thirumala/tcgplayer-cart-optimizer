@@ -19,8 +19,8 @@ discards the current plan, as **Reload cart** does. The result screen after repl
 does not reload; **Optimize again** reads the cart afresh.
 
 The extension needs no account, server, or API key. It calls TCGplayer's website APIs from your
-TCGplayer tab, solves the purchase as a mixed-integer program with [HiGHS](https://highs.dev)
-(WebAssembly) on your machine, and writes the result to your cart. It sends nothing anywhere else.
+TCGplayer tab, solves the purchase locally with Rust and [HiGHS](https://highs.dev)
+compiled to WebAssembly, and writes the result to your cart. It sends nothing anywhere else.
 
 ## How it works
 
@@ -30,7 +30,7 @@ flowchart LR
   B -- port RPC --> C[Content script on tcgplayer.com]
   C -- cart, search, listings, shipping --> T[(TCGplayer APIs)]
   B --> K[Catalog: interchangeable printings]
-  B --> H[Solver host page: Web Worker, HiGHS MILP]
+  B --> H[Solver host page: Web Worker, Rust + HiGHS]
   H --> B
   B -- clear + add --> C
 ```
@@ -50,11 +50,11 @@ stops its requests and its solver worker.
   text on some printings only). Products TCGdex cannot place, or any product when TCGdex is
   unreachable, are compared by TCGplayer's text after normalization (`src/tcgdex/` caches fetched
   cards in extension storage). Jumbo, World Championship deck and code-card printings are never substitutes.
-- `src/solver/` holds the model: integer copies per listing, a binary "ships a package" and
-  "reaches free shipping" per seller, an optional package cap, and a penalized shortfall so the
-  solver still returns the best partial plan when stock runs out. Before solving, exact dominance
-  rules drop sellers and listings that cannot be in any optimal plan (see `model.ts`). On a real
-  22-card cart they cut 28k listings and 6.8k sellers to about 5k and 800.
+- `solver/` optimizes whole copies under stock, package and free-shipping constraints.
+  It maximizes the number of copies filled before minimizing delivered price.
+  The Rust solver screens the market and rules out seller combinations using integer
+  bounds. HiGHS handles the general integer model when the specialized search cannot
+  certify a result. `src/solver/` connects the local solver to the extension.
 - `src/ui/machine.ts` is the optimizer's state machine: every state it can be in, and the
   events that move it. `optimizer.ts` runs the jobs that emit those events. It lives in the
   background script, and `remote.ts` mirrors its state to the popup and the full page, which
@@ -62,17 +62,26 @@ stops its requests and its solver worker.
   for 10 minutes after the last page closes, so a finished plan is still there when you reopen.
 - `src/solver/host.ts` runs solves in `solver-host.html`, because the background cannot start the
   solver worker: an offscreen document in Chrome, a hidden iframe in Firefox's background page.
-  While HiGHS runs, its MIP callbacks stream the best plan found so far and the proven lower bound
+  During search, the worker streams the best plan found so far and the proven lower bound
   back to the optimizer. The UI shows both against the time limit, and "Use best so far" stops the
   solve and keeps that plan. A plan from a timed-out solve offers "Keep going": a new solve for the
   chosen seconds, seeded with that plan, so it can only improve on it.
+- The solver runs as a team of up to 8 workers, one per core. In Chrome, extension pages are
+  cross-origin isolated so the workers share a `SharedArrayBuffer` (`src/solver/team.ts`). In
+  Firefox and other non-isolated contexts, the workers coordinate via staged message passing
+  (`src/solver/msg-team.ts`) without `SharedArrayBuffer`. The leader worker runs the solve. On
+  large carts another worker builds a first plan while the leader tightens its lower bound; when
+  the leader reaches a large seller-combination search, the other workers take parts of it, down to
+  halves of one slow seller combination, and share the cheapest plan found so far.
 
 ## Development
 
-Requires Node 20+ and pnpm.
+Requires Node 20+, pnpm and a stable Rust toolchain with the WebAssembly target.
 
 ```sh
+rustup target add wasm32-unknown-unknown
 pnpm install
+pnpm solver         # rebuild after changing Rust while the dev server is running
 pnpm dev            # Chrome with the extension loaded and hot reload
 pnpm dev:firefox    # Firefox
 pnpm test           # unit tests
@@ -84,17 +93,22 @@ pnpm compile        # type-check
 `bun scripts/check-fixture.ts`.
 
 For the captured 70-copy market in `.local-fixtures/cart70/`, run `bun scripts/check-cart70.ts`.
-It reports preparation and search separately, excluding WebAssembly startup. Without private
+It reports packing and solving separately, excluding WebAssembly startup. Without private
 fixtures, `bun scripts/bench-solver.ts` generates a deterministic **synthetic** market with
 35 requirements, 138,000 listings and 13,000 sellers. Change the price mix with `--prices=bulk`
 or `--prices=rare`, the cart size with `--size=70` (140 copies), or the search budget with
 `--seconds=5`. Use `--seconds=Infinity` to run the benchmark without a search deadline.
+`--threads=8` solves as a team of 8 like Chrome does, and `--repeats=9` solves again to show warm timings.
 Compare plan totals, shortfall and `optimal` versus `feasible` alongside timings:
-a timeout is not a proof of optimality.
+a timeout is not a proof of optimality. `--dump=FILE` saves the packed market, which
+`cargo run --release --example bench -- FILE [seconds] [repeats] [start cents] [threads]` replays
+natively in `solver/` (`CART_TRACE=1` prints phase timings).
 
 `lean proofs/CartBounds.lean` checks the mathematical pruning rules with Lean 4.19.0
-and its standard library. This verifies the bounds, not the TypeScript implementation
-or HiGHS. The solver tests compare computed prices with exhaustive search.
+and its standard library. This verifies the bounds, not the Rust implementation
+or HiGHS. `cargo test --release` in `solver/` compares the solver with exhaustive search
+on small random markets, alone and as a team; `pnpm test` compares it with a monolithic HiGHS
+model, and a team on Node threads with a single solver.
 
 ## Building and publishing
 

@@ -14,8 +14,8 @@ import {
   Sku,
   type SolveOptions,
 } from '@/core/domain';
-import { evaluateCart, planToCartAdds, prepareModel, shippingFor } from './model';
-import { type SolveEvent, solvePrepared, solveWith } from './solve';
+import { evaluateCart, packMarket, planToCartAdds, shippingFor } from './model';
+import { runJob, type SolveEvent, solveWith, tracker } from './solve';
 
 const highs = await highsLoader();
 
@@ -312,7 +312,7 @@ describe('solveWith', () => {
     }),
   );
 
-  it.effect('keeps the penny-exact threshold upgrade in a deep 70-copy cart after worker serialization', () =>
+  it.effect('keeps the penny-exact threshold upgrade in a 70-copy cart after both buffer transfers', () =>
     Effect.gen(function* () {
       const requirements = Array.from({ length: 35 }, (_, i) => req(`r${i}`, 2, [i + 1]));
       const listings = requirements.map((_, k) => listing(1, k + 1, 0.07, 2));
@@ -324,9 +324,10 @@ describe('solveWith', () => {
         sellers.push(seller(s));
         for (let i = 0; i < 9; i++) listings.push(listing(s, ((s + i) % 35) + 1, 0.06, 2));
       }
-      const input = { requirements, listings, sellers, options: DEFAULT_SOLVE_OPTIONS };
-      const prepared = JSON.parse(JSON.stringify(prepareModel(input)));
-      const plan = yield* solvePrepared(highs, prepared, 5);
+      const track = tracker(packMarket({ requirements, listings, sellers, options: DEFAULT_SOLVE_OPTIONS })!, Infinity, () => undefined);
+      const host = structuredClone(track.job, { transfer: [track.job.words.buffer] });
+      const request = structuredClone(host, { transfer: [host.words.buffer] });
+      const plan = track.finish(runJob(highs, request, track.accept));
       expect(plan).toMatchObject({ status: 'optimal', total: 5, shippingTotal: 0, shortfall: [] });
       const items = plan.orders.flatMap((o) => o.items);
       expect(items.reduce((n, item) => n + item.quantity, 0)).toBe(70);

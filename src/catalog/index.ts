@@ -1,4 +1,4 @@
-import { Array as Arr, Effect } from 'effect';
+import { Array as Arr, Effect, Option } from 'effect';
 import type { CartLine, Product, ProductId, Requirement } from '@/core/domain';
 import type { DexCard } from '@/tcgdex';
 
@@ -121,6 +121,8 @@ export interface CatalogSource<E> {
     name: string,
     wanted: (card: { readonly localId: string; readonly name: string }) => boolean,
   ) => Effect.Effect<readonly DexCard[], unknown>;
+  /** Optional batched TCGdex lookup run in parallel with `searchProducts`; falls back to `cardPrintings` on failure. */
+  readonly cardPrintingsBatch?: (names: readonly string[]) => Effect.Effect<ReadonlyMap<string, readonly DexCard[]>, unknown>;
 }
 
 export interface Catalog {
@@ -168,26 +170,39 @@ export const buildRequirements = Effect.fn('buildRequirements')(function* <E>(
   });
 
   const names = [...new Set(cartProducts.filter((p) => !pinned.has(p.productId)).map((p) => p.cardName))];
+  const fetchAllSearches = Effect.forEach(
+    names,
+    (name) => source.searchProducts(name).pipe(Effect.orElseSucceed((): readonly Product[] => []), Effect.map((results) => [name, results] as const)),
+    { concurrency: 'unbounded' },
+  );
+  const fetchDexBatch =
+    names.length > 0 && source.cardPrintingsBatch
+      ? source.cardPrintingsBatch(names).pipe(Effect.option)
+      : Effect.succeed(Option.none<ReadonlyMap<string, readonly DexCard[]>>());
+
+  // Run TCGplayer name searches and batched TCGdex GraphQL lookups concurrently.
+  const [searchPairs, dexBatch] = yield* Effect.all([fetchAllSearches, fetchDexBatch], { concurrency: 'unbounded' });
   const found = new Map(
-    yield* Effect.forEach(
-      names,
-      (name) =>
-        Effect.gen(function* () {
-          const results = yield* source.searchProducts(name).pipe(Effect.orElseSucceed((): readonly Product[] => []));
-          const named = canonical(name);
-          const numbers = new Set(
-            [...cartProducts, ...results].flatMap((p) => (canonical(p.cardName) === named ? (collectorNumber(p)?.id ?? []) : [])),
-          );
-          const cards =
-            numbers.size === 0
-              ? []
-              : yield* source
-                  .cardPrintings(name, (c) => canonical(c.name) === named && numbers.has(normalizeNumber(c.localId)))
-                  .pipe(Effect.orElseSucceed((): readonly DexCard[] => []));
-          return [name, { results, cards }] as const;
-        }),
-      { concurrency: 'unbounded' },
-    ),
+    Option.isSome(dexBatch)
+      ? searchPairs.map(([name, results]) => [name, { results, cards: dexBatch.value.get(name) ?? [] }] as const)
+      : yield* Effect.forEach(
+          searchPairs,
+          ([name, results]) =>
+            Effect.gen(function* () {
+              const named = canonical(name);
+              const numbers = new Set(
+                [...cartProducts, ...results].flatMap((p) => (canonical(p.cardName) === named ? (collectorNumber(p)?.id ?? []) : [])),
+              );
+              const cards =
+                numbers.size === 0
+                  ? []
+                  : yield* source
+                      .cardPrintings(name, (c) => canonical(c.name) === named && numbers.has(normalizeNumber(c.localId)))
+                      .pipe(Effect.orElseSucceed((): readonly DexCard[] => []));
+              return [name, { results, cards }] as const;
+            }),
+          { concurrency: 'unbounded' },
+        ),
   );
   const keysOf = (p: Product): Keys => ({ dex: productDexKey(p, found.get(p.cardName)?.cards ?? []), text: gameplayKey(p) });
 
