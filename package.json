@@ -6,15 +6,16 @@
   "type": "module",
   "license": "AGPL-3.0-or-later",
   "scripts": {
-    "dev": "wxt",
-    "dev:firefox": "wxt -b firefox",
-    "build": "wxt build",
-    "build:firefox": "wxt build -b firefox",
-    "zip": "wxt zip",
-    "zip:firefox": "wxt zip -b firefox",
-    "compile": "tsc --noEmit",
-    "test": "vitest run",
-    "postinstall": "wxt prepare"
+    "solver": "node scripts/build-solver.mjs",
+    "dev": "node scripts/build-solver.mjs && wxt",
+    "dev:firefox": "node scripts/build-solver.mjs && wxt -b firefox",
+    "build": "node scripts/build-solver.mjs && wxt build",
+    "build:firefox": "node scripts/build-solver.mjs && wxt build -b firefox",
+    "zip": "node scripts/build-solver.mjs && wxt zip",
+    "zip:firefox": "node scripts/build-solver.mjs && wxt zip -b firefox",
+    "compile": "node scripts/build-solver.mjs && tsc --noEmit",
+    "test": "node scripts/build-solver.mjs && vitest run",
+    "postinstall": "node scripts/build-solver.mjs && wxt prepare"
   },
   "dependencies": {
     "effect": "4.1.5",

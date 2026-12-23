@@ -202,6 +202,35 @@ describe('buildRequirements', () => {
       expect(requirements[0]!.candidates.toSorted()).toEqual([550174, 550244, 619078]);
     }),
   );
+
+  it.effect('uses cardPrintingsBatch in parallel with searchProducts and falls back to cardPrintings on batch failure', () =>
+    Effect.gen(function* () {
+      let restCalls = 0;
+      const base = fakeSource();
+      const batched: CatalogSource<string> = {
+        ...base,
+        cardPrintings: (name, wanted) => {
+          restCalls++;
+          return base.cardPrintings(name, wanted);
+        },
+        cardPrintingsBatch: (names) =>
+          Effect.succeed(new Map(names.map((n) => [n, dex.filter((c) => c.name.toLowerCase().includes(n.toLowerCase()))]))),
+      };
+      const ok = yield* buildRequirements([line(550174, 2), line(610428, 1)], batched, noPins);
+      expect(restCalls).toBe(0);
+      expect(ok.requirements).toHaveLength(1);
+      expect(ok.requirements[0]!.candidates.toSorted()).toEqual([550174, 550244, 610428, 610520, 619078, 675972]);
+
+      const failingBatch: CatalogSource<string> = {
+        ...batched,
+        cardPrintingsBatch: () => Effect.fail('graphql down'),
+      };
+      const fallback = yield* buildRequirements([line(550174, 2), line(610428, 1)], failingBatch, noPins);
+      expect(restCalls).toBe(1);
+      expect(fallback.requirements).toHaveLength(1);
+      expect(fallback.requirements[0]!.candidates.toSorted()).toEqual([550174, 550244, 610428, 610520, 619078, 675972]);
+    }),
+  );
 });
 
 describe('cardTextOf', () => {

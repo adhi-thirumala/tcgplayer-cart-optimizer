@@ -18,8 +18,8 @@ import {
   Sku,
   packageOf,
 } from '../src/core/domain';
-import { evaluateCart, prepareModel } from '../src/solver/model';
-import { solveWith } from '../src/solver/solve';
+import { EMPTY_PLAN, evaluateCart, packMarket } from '../src/solver/model';
+import { solvePacked } from '../src/solver/solve';
 
 type CompactListing = readonly [
   listingId: number,
@@ -69,32 +69,30 @@ const program = Effect.gen(function* () {
   const input = { requirements, listings, sellers, options };
 
   const tPrep0 = performance.now();
-  const prepared = prepareModel(input);
+  const packed = packMarket(input);
   const prepMs = Math.round(performance.now() - tPrep0);
-  const keptListings = prepared ? prepared.sellers.reduce((n, s) => n + s.groups.reduce((m, g) => m + g.listings.length, 0), 0) : 0;
-  const keptThresh = prepared ? prepared.sellers.filter((s) => s.seller.shipping._tag === 'Threshold').length : 0;
 
   yield* Console.log(
     `cart70: ${requirements.length} reqs (${requirements.reduce((s, r) => s + r.quantity, 0)} copies) | ` +
       `raw=${listings.length} listings / ${sellers.length} sellers -> ` +
-      `prepared=${keptListings} listings / ${prepared?.sellers.length ?? 0} sellers (${keptThresh} thresh) in ${prepMs}ms | ` +
+      `packed=${packed?.words[3] ?? 0} listings / ${packed?.sellers.length ?? 0} sellers in ${prepMs}ms | ` +
       `cartCost=${baselineCost ? `$${baselineCost.total.toFixed(2)}` : 'unknown'} (${baselinePkgs} pkgs) | direct=${includeDirect}`,
   );
 
   const highs = yield* Effect.promise(() => highsLoader());
   const started = performance.now();
   let lastLogSec = -1;
-  const plan = yield* solveWith(highs, input, (ev) => {
+  const plan = packed ? solvePacked(highs, packed, timeLimitSec, (ev) => {
     if (ev._tag === 'Solving' && (ev.elapsedSec - lastLogSec >= 1 || ev.elapsedSec === 0)) {
       lastLogSec = ev.elapsedSec;
       const gap = ev.best !== null && ev.floor !== null ? `$${(ev.best - ev.floor).toFixed(2)}` : '?';
       console.log(`  [${ev.elapsedSec.toFixed(2)}s] best=${ev.best?.toFixed(2) ?? '-'} floor=${ev.floor?.toFixed(2) ?? '-'} gap=${gap}`);
     }
-  });
-  const ms = Math.round(performance.now() - started);
+  }) : EMPTY_PLAN;
+  const searchMs = Math.round(performance.now() - started);
   yield* Console.log(
     `${plan.status} total=$${plan.total.toFixed(2)} (items=$${plan.itemTotal.toFixed(2)} + ship=$${plan.shippingTotal.toFixed(2)}) ` +
-      `packages=${plan.orders.length} shortfall=${plan.shortfall.length} ${ms}ms`,
+      `packages=${plan.orders.length} shortfall=${plan.shortfall.length} search=${searchMs}ms total=${prepMs + searchMs}ms`,
   );
 
   if (showPlans) {

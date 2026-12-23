@@ -14,8 +14,8 @@ import {
   Sku,
   type SolveOptions,
 } from '@/core/domain';
-import { evaluateCart, planToCartAdds, shippingFor } from './model';
-import { type SolveEvent, solveWith } from './solve';
+import { evaluateCart, packMarket, planToCartAdds, shippingFor } from './model';
+import { runJob, type SolveEvent, solveWith, tracker } from './solve';
 
 const highs = await highsLoader();
 
@@ -274,6 +274,25 @@ describe('solveWith', () => {
     }),
   );
 
+  it.effect('proves the integer optimum without a time limit when the LP can use fractional packages', () =>
+    Effect.gen(function* () {
+      // Half of each two-card order covers all three cards in the relaxation.
+      // A real plan needs two packages, not one and a half.
+      const plan = yield* solve(
+        [req('a', 1, [1]), req('b', 1, [2]), req('c', 1, [3])],
+        [
+          listing(1, 1, 0.5), listing(1, 2, 0.5),
+          listing(2, 2, 0.5), listing(2, 3, 0.5),
+          listing(3, 3, 0.5), listing(3, 1, 0.5),
+        ],
+        [seller(1), seller(2), seller(3)],
+        { timeLimitSec: Infinity },
+      );
+      expect(plan).toMatchObject({ status: 'optimal', total: 4.48, shippingTotal: 2.98, shortfall: [] });
+      expect(plan.orders).toHaveLength(2);
+    }),
+  );
+
   it.effect('emits progress and incumbent events during solving', () =>
     Effect.gen(function* () {
       const events: SolveEvent[] = [];
@@ -290,6 +309,43 @@ describe('solveWith', () => {
       expect(plan.total).toBe(5.1);
       expect(events.some((e) => e._tag === 'Incumbent')).toBe(true);
       expect(events.some((e) => e._tag === 'Solving' && e.floor !== null)).toBe(true);
+    }),
+  );
+
+  it.effect('keeps the penny-exact threshold upgrade in a 70-copy cart after both buffer transfers', () =>
+    Effect.gen(function* () {
+      const requirements = Array.from({ length: 35 }, (_, i) => req(`r${i}`, 2, [i + 1]));
+      const listings = requirements.map((_, k) => listing(1, k + 1, 0.07, 2));
+      listings.push(listing(1, 1, 0.16), listing(1, 2, 0.17), listing(1, 3, 0.18));
+      const sellers = [seller(1)];
+      // The cheap shops can never reach free shipping. Any split costs
+      // at least 70 * .06 + 1.49, while the full basket can hit $5 exactly.
+      for (let s = 2; s <= 140; s++) {
+        sellers.push(seller(s));
+        for (let i = 0; i < 9; i++) listings.push(listing(s, ((s + i) % 35) + 1, 0.06, 2));
+      }
+      const track = tracker(packMarket({ requirements, listings, sellers, options: DEFAULT_SOLVE_OPTIONS })!, Infinity, () => undefined);
+      const host = structuredClone(track.job, { transfer: [track.job.words.buffer] });
+      const request = structuredClone(host, { transfer: [host.words.buffer] });
+      const plan = track.finish(runJob(highs, request, track.accept));
+      expect(plan).toMatchObject({ status: 'optimal', total: 5, shippingTotal: 0, shortfall: [] });
+      const items = plan.orders.flatMap((o) => o.items);
+      expect(items.reduce((n, item) => n + item.quantity, 0)).toBe(70);
+      expect(items.filter((i) => i.listing.price !== 0.07).map((i) => i.listing.price)).toEqual([0.17]);
+    }),
+  );
+
+  it.effect('breaks maximum-coverage ties by delivered price, not by raw item price', () =>
+    Effect.gen(function* () {
+      const plan = yield* solve(
+        [req('a', 2, [1]), req('b', 1, [2]), req('c', 1, [3])],
+        [listing(1, 1, 1.5, 2), listing(1, 2, 1), listing(2, 1, 1.6, 2), listing(2, 3, 1.5),
+          listing(2, 3, 1.8), listing(3, 1, 0.01, 2)],
+        [seller(1), seller(2), seller(3)],
+        { maxPackages: 1 },
+      );
+      expect(plan).toMatchObject({ status: 'optimal', total: 5, shortfall: [{ requirementId: 'b', missing: 1 }] });
+      expect(plan.orders.map((o) => o.seller.sellerId)).toEqual([2]);
     }),
   );
 
@@ -438,6 +494,16 @@ describe('solveWith', () => {
         expect(planMissing).toBe(oracle.missing);
         expect(plan.total).toBeCloseTo(oracle.total, 2);
         if (maxPackages !== null) expect(plan.orders.length).toBeLessThanOrEqual(maxPackages);
+
+        // Adding expensive stock cannot improve a complete solution. Replay
+        // small oracle cases at market depth to exercise the large-cart cuts.
+        if (trial < 12 && !oracle.missing && maxPackages !== 1) {
+          const extra = Array.from({ length: Math.ceil(1000 / nReqs) }, (_, i) => seller(1000 + i));
+          const expensive = extra.flatMap((s) => requirements.map((r) =>
+            listing(s.sellerId, r.candidates[0], oracle.total + 1, r.quantity)));
+          const deep = yield* solve(requirements, [...listings, ...expensive], [...sellers, ...extra], { maxPackages, includeDirect: true });
+          expect(deep).toMatchObject({ status: 'optimal', total: oracle.total, shortfall: [] });
+        }
 
         // Verify self-consistency of every order's subtotal and shipping.
         let checkTotal = 0;

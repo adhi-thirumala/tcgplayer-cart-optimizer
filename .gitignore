@@ -1,4 +1,6 @@
 node_modules/
+solver/target/
+src/solver/binary.ts
 .output/
 .wxt/
 .local-fixtures/
