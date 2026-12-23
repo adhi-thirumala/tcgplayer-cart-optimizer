@@ -30,6 +30,8 @@ export interface PreparedSeller {
 }
 
 export interface PreparedModel {
+  /** Feasible basket and demand prices discovered while screening deep markets. */
+  readonly seed?: { readonly sellers: readonly SellerId[]; readonly prices: readonly number[]; readonly cost: number };
   /** Active requirements with positive solvable demand. */
   readonly requirements: readonly Requirement[];
   /** Units of each active requirement to source (`<= r.quantity`; strictly coverable when `maxPackages === null`). */
@@ -52,6 +54,21 @@ const EPS = 1e-6;
 
 export const cents = (amount: number) => Math.round(amount * 100);
 export const money = (amount: number) => cents(amount) / 100;
+
+const isExactCent = (v: number) => Math.abs(v * 100 - cents(v)) < EPS;
+
+export function isSellerExactCents(seller: Seller, groups: readonly Pick<PreparedGroup, 'listings'>[]): boolean {
+  const sh = seller.shipping;
+  if (sh._tag === 'Flat') {
+    if (!isExactCent(sh.price)) return false;
+  } else if (!isExactCent(sh.under) || !isExactCent(sh.over) || !isExactCent(sh.threshold)) {
+    return false;
+  }
+  for (const g of groups) {
+    for (const l of g.listings) if (!isExactCent(l.price)) return false;
+  }
+  return true;
+}
 
 /** Shipping a seller charges for an order with this item subtotal. */
 export function shippingFor(rule: ShippingRule, subtotal: number): number {
@@ -80,11 +97,16 @@ function normalizeSeller(seller: Seller): Seller {
   return seller;
 }
 
-interface Group {
+interface RawGroup {
   readonly k: number;
   seller: Seller;
   /** Ascending by price. */
   listings: Listing[];
+}
+
+interface Group extends RawGroup {
+  /** Cheapest prefix through demand. Reductions only remove tail copies. */
+  readonly prefix: number[];
 }
 
 /**
@@ -138,37 +160,46 @@ function dearestUnits(listings: readonly Listing[], units: number): number {
  * For Threshold sellers with `basePrice < threshold`, keeps overpay listings strictly below
  * `basePrice + discount` (non-chaining), capping the first listing `>= threshold` at 1 copy and stopping.
  */
-function prune(listings: readonly Listing[], shipping: ShippingRule, quantity: number): Listing[] {
-  if (listings.length === 0 || quantity <= 0) return [];
-  const kept: Listing[] = [];
+function prune(listings: Listing[], shipping: ShippingRule, quantity: number): Listing[] {
+  if (listings.length <= 1) return listings;
   let covered = 0;
   let baseEnd = -1;
   for (let i = 0; i < listings.length; i++) {
     const l = listings[i]!;
-    kept.push(l);
     covered += l.quantity;
     if (covered >= quantity) {
       baseEnd = i;
       break;
     }
   }
-  if (baseEnd < 0 || shipping._tag === 'Flat') return kept;
+  if (baseEnd < 0) return listings;
 
   const basePrice = listings[baseEnd]!.price;
-  const threshold = shipping.threshold;
-  if (basePrice >= threshold - EPS) return kept;
-
-  const ceiling = basePrice + (shipping.under - shipping.over);
-  for (let i = baseEnd + 1; i < listings.length; i++) {
-    const l = listings[i]!;
-    if (l.price >= ceiling - EPS) break;
-    if (l.price >= threshold - EPS) {
-      kept.push(l.quantity > 1 ? { ...l, quantity: 1 } : l);
-      break;
+  let end = baseEnd + 1;
+  if (shipping._tag === 'Threshold' && basePrice < shipping.threshold - EPS) {
+    const ceiling = basePrice + (shipping.under - shipping.over);
+    while (end < listings.length) {
+      const l = listings[end]!;
+      if (l.price >= ceiling - EPS) break;
+      end++;
+      if (l.price >= shipping.threshold - EPS) {
+        if (l.quantity > 1) listings[end - 1] = { ...l, quantity: 1 };
+        break;
+      }
     }
-    kept.push(l);
   }
-  return kept;
+  listings.length = end;
+  return listings;
+}
+
+function trimTail(g: Group, keep: number) {
+  g.listings.length = keep;
+  let stock = 0;
+  for (const l of g.listings) {
+    stock += l.quantity;
+    if (stock >= g.prefix.length) return;
+  }
+  g.prefix.length = stock;
 }
 
 /** Demotes a seller's groups to `Flat(under)` and re-prunes overpay listings. */
@@ -257,15 +288,12 @@ function pruneSingleReqSellers(groups: readonly Group[], need: readonly number[]
     const all = allByReq[k]!;
     const q = need[k]!;
 
-    const prefixOf = new Map<Group, number[]>();
-    for (const g of all) prefixOf.set(g, cheapestPrefix(g.listings, q));
-
     const keepSingle = new Uint8Array(singles.length);
     for (let u = 1; u <= q; u++) {
       const m = q - u + 1;
       const top: number[] = [];
       for (const g of all) {
-        const pref = prefixOf.get(g)!;
+        const pref = g.prefix;
         if (pref.length < u) continue;
         const cost = pref[u - 1]!;
         insertTopVal(top, cost + shippingFor(g.seller.shipping, cost), m);
@@ -275,7 +303,7 @@ function pruneSingleReqSellers(groups: readonly Group[], need: readonly number[]
       for (let i = 0; i < singles.length; i++) {
         if (keepSingle[i] === 1) continue;
         const g = singles[i]!;
-        const pref = prefixOf.get(g)!;
+        const pref = g.prefix;
         if (pref.length < u) continue;
         if (!Number.isFinite(mthBest)) {
           keepSingle[i] = 1;
@@ -348,11 +376,7 @@ function pruneStandaloneSplit(groups: Group[], need: readonly number[]): Group[]
   for (let pass = 0; pass < 3; pass++) {
     const bySeller = Map.groupBy(current, (g) => g.seller.sellerId);
     const byReq: Group[][] = Array.from({ length: R }, () => []);
-    const prefixOf = new Map<Group, number[]>();
-    for (const g of current) {
-      byReq[g.k]!.push(g);
-      prefixOf.set(g, cheapestPrefix(g.listings, need[g.k]!));
-    }
+    for (const g of current) byReq[g.k]!.push(g);
 
     // topVals[k][u - 1], topSids[k][u - 1]: top `m + 1` smallest `ub_t(u)` where `m = need[k] - u + 1`.
     const topVals: number[][][] = Array.from({ length: R }, () => []);
@@ -367,7 +391,7 @@ function pruneStandaloneSplit(groups: Group[], need: readonly number[]): Group[]
         const vals: number[] = [];
         const sids: SellerId[] = [];
         for (const g of bucket) {
-          const pref = prefixOf.get(g)!;
+          const pref = g.prefix;
           if (pref.length < u) continue;
           const cost = pref[u - 1]!;
           insertTopPair(vals, sids, cost + shippingFor(g.seller.shipping, cost), g.seller.sellerId, cap);
@@ -432,7 +456,7 @@ function pruneStandaloneSplit(groups: Group[], need: readonly number[]): Group[]
 
       for (const g of sGroups) {
         const k = g.k;
-        let pref = prefixOf.get(g)!;
+        const pref = g.prefix;
         const w1 = witness(k, 1, sid);
 
         // Drop group if even its cheapest copy cannot beat standalone witness after full discount.
@@ -447,9 +471,7 @@ function pruneStandaloneSplit(groups: Group[], need: readonly number[]): Group[]
           let keepLen = g.listings.length;
           while (keepLen > 0 && g.listings[keepLen - 1]!.price - d > w1 + EPS) keepLen--;
           if (keepLen < g.listings.length) {
-            g.listings = g.listings.slice(0, keepLen);
-            pref = cheapestPrefix(g.listings, need[k]!);
-            prefixOf.set(g, pref);
+            trimTail(g, keepLen);
             changed = true;
           }
         }
@@ -468,8 +490,7 @@ function pruneStandaloneSplit(groups: Group[], need: readonly number[]): Group[]
           for (const l of g.listings) totalQty += l.quantity;
           if (totalQty > maxU && hasNoOverpayBeyond(g.listings, rule, maxU)) {
             g.listings = truncateListings(g.listings, maxU);
-            pref = pref.slice(0, maxU);
-            prefixOf.set(g, pref);
+            pref.length = maxU;
             changed = true;
           }
         }
@@ -483,7 +504,7 @@ function pruneStandaloneSplit(groups: Group[], need: readonly number[]): Group[]
       let totalWMax = 0;
       for (const { g, effCap } of surviving) {
         const k = g.k;
-        const pref = prefixOf.get(g)!;
+        const pref = g.prefix;
         let gainK = 0;
         let wMaxK = 0;
         for (let u = 1; u <= effCap; u++) {
@@ -536,6 +557,249 @@ interface GlobalItemFloors {
   readonly cMin: Float64Array;
   readonly maxBaseR: Float64Array;
   readonly cMinAll: number;
+}
+
+/**
+ * Tighten the market dual by charging more for cards in short supply.
+ * For any prices the bound is demand credit plus the sum of negative
+ * seller reduced costs. Relax copies to fractions and allow paying the
+ * difference to reach free shipping: neither can increase the minimum.
+ */
+function refinePrices(shops: Group[][], need: readonly number[], initial: number[], ceiling: number[]) {
+  type Unit = { k: number; price: number; ratio: number };
+  const active = shops.map((shop) => {
+    const units: Unit[] = [];
+    for (const g of shop) {
+      let prev = 0;
+      for (const cost of g.prefix) {
+        units.push({ k: g.k, price: cost - prev, ratio: 0 });
+        prev = cost;
+      }
+    }
+    return { units, rule: shop[0]!.seller.shipping };
+  });
+  const extra: Unit[] = [];
+  const gradient = new Float64Array(need.length);
+  const direction = new Float64Array(need.length);
+  const p = initial.slice();
+  const prices = initial.slice();
+  let lower = -Infinity;
+  for (let iter = 0; iter < 80; iter++) {
+    let value = 0;
+    gradient.set(need);
+    for (let k = 0; k < need.length; k++) value += p[k]! * need[k]!;
+    for (const { units, rule } of active) {
+      let cost = 0;
+      let sub = 0;
+      extra.length = 0;
+      for (const unit of units) {
+        const diff = unit.price - p[unit.k]!;
+        if (diff <= 0) {
+          sub += unit.price;
+          cost += diff;
+        } else if (rule._tag === 'Threshold') {
+          unit.ratio = diff / unit.price;
+          extra.push(unit);
+        }
+      }
+      let delta = cost + packagePrice(rule);
+      if (rule._tag === 'Threshold' && cost + rule.over < 0) {
+        let free = cost + rule.over;
+        let left = rule.threshold - sub;
+        if (left > EPS) {
+          extra.sort((a, b) => a.ratio - b.ratio);
+          for (const item of extra) {
+            free += Math.min(left, item.price) * item.ratio;
+            left -= item.price;
+            if (left <= EPS || free >= Math.min(0, delta)) break;
+          }
+          free += Math.max(0, left);
+        }
+        if (free < Math.min(0, delta)) {
+          delta = free;
+          let remaining = rule.threshold - sub;
+          for (const item of extra) {
+            if (remaining <= 0) break;
+            gradient[item.k] = gradient[item.k]! - Math.min(1, remaining / item.price);
+            remaining -= item.price;
+          }
+        }
+      }
+      if (delta >= 0) continue;
+      value += delta;
+      for (const u of units) if (u.price <= p[u.k]!) gradient[u.k] = gradient[u.k]! - 1;
+    }
+    if (value > lower) {
+      lower = value;
+      for (let k = 0; k < p.length; k++) prices[k] = p[k]!;
+    }
+    let scale = 0;
+    for (let k = 0; k < p.length; k++) {
+      direction[k] = 0.5 * direction[k]! + gradient[k]!;
+      scale = Math.max(scale, Math.abs(direction[k]!));
+    }
+    if (!scale) break;
+    const step = 0.018 / ((1 + iter * 0.18) * scale);
+    for (let k = 0; k < p.length; k++) p[k] = Math.max(0, Math.min(ceiling[k]!, p[k]! + direction[k]! * step));
+  }
+  return { lower, prices };
+}
+
+/**
+ * Screen a deep market before running pairwise dominance. Build a feasible
+ * basket by opening shops that save most against the current copy prices.
+ * Prices for uncovered units are only estimates: an incomplete basket never
+ * supplies a bound. The shortlist is used for the upper bound, NOT as a
+ * restriction on the shops the optimizer may choose.
+ */
+function screenMarket(groups: Group[], need: readonly number[], maxPackages: number | null): {
+  groups: Group[];
+  seed?: PreparedModel['seed'];
+} {
+  if (groups.length < 1000 || need.some((q) => q > 32)) return { groups };
+  const shops = [...Map.groupBy(groups, (g) => g.seller.sellerId).values()];
+  if (shops.some((shop) => !isSellerExactCents(shop[0]!.seller, shop))) return { groups };
+  const floors: number[][] = need.map(() => []);
+  for (const g of groups) {
+    let prev = 0;
+    for (const cost of g.prefix) {
+      insertTopVal(floors[g.k]!, cost - prev, need[g.k]!);
+      prev = cost;
+    }
+  }
+  if (floors.some((row, k) => row.length < need[k]!)) return { groups };
+  const current = floors.map((row) => row.map((p) => p + 0.15).reverse());
+  const offers: { shop: number; price: number }[][] = need.map(() => []);
+  const selected = new Set<number>();
+  const winning = new Float64Array(need.length);
+  let winningShops: SellerId[] = [];
+  let ub = Infinity;
+  for (let round = 0; round < Math.min(6, maxPackages ?? Infinity); round++) {
+    let pick = -1;
+    let bestGain = -Infinity;
+    for (let s = 0; s < shops.length; s++) {
+      if (selected.has(s)) continue;
+      const shop = shops[s]!;
+      let gain = 0;
+      let subtotal = 0;
+      for (const g of shop) {
+        const prices = current[g.k]!;
+        let prev = 0;
+        for (let j = 0; j < g.prefix.length; j++) {
+          const price = g.prefix[j]! - prev;
+          if (price >= prices[j]!) break;
+          gain += prices[j]! - price;
+          subtotal += price;
+          prev = g.prefix[j]!;
+        }
+      }
+      if (gain <= 0) continue;
+      gain -= shippingFor(shop[0]!.seller.shipping, subtotal);
+      if (gain > bestGain) {
+        bestGain = gain;
+        pick = s;
+      }
+    }
+    if (pick < 0) break;
+    selected.add(pick);
+    for (const g of shops[pick]!) {
+      let prev = 0;
+      const row = offers[g.k]!;
+      for (const cost of g.prefix) {
+        row.push({ shop: pick, price: cost - prev });
+        prev = cost;
+      }
+      row.sort((a, b) => a.price - b.price);
+      if (row.length > need[g.k]!) row.length = need[g.k]!;
+    }
+    const totals = new Map<number, number>();
+    let full = true;
+    for (let k = 0; k < need.length; k++) {
+      const row = offers[k]!;
+      if (row.length < need[k]!) full = false;
+      for (let i = 0; i < row.length; i++) {
+        const { shop, price } = row[i]!;
+        totals.set(shop, (totals.get(shop) ?? 0) + price);
+        current[k]![need[k]! - 1 - i] = Math.min(price, floors[k]![i]! + 0.15);
+      }
+    }
+    if (!full) continue;
+    let total = 0;
+    for (const [s, sub] of totals) total += sub + shippingFor(shops[s]![0]!.seller.shipping, sub);
+    if (total < ub) {
+      ub = total;
+      winningShops = [...totals.keys()].map((s) => shops[s]![0]!.seller.sellerId);
+      for (let k = 0; k < need.length; k++) winning[k] = offers[k]!.at(-1)!.price;
+    }
+  }
+  if (!Number.isFinite(ub)) return { groups };
+
+  // Any dual prices work. Interpolate between market and basket marginals.
+  // For P >= T, P >= a*T + (1-a)*P. Each slope therefore gives a lower
+  // bound using only cheapest copies, even if the buyer overpays to reach T.
+  let floor = 0;
+  let units = 0;
+  for (const row of floors) for (const p of row) {
+    floor += p;
+    units++;
+  }
+  const premium = Math.min(0.05, (ub - floor) / units * 2 / 3);
+  const pi = floors.map((row, k) => (row.at(-1)! + premium + winning[k]!) / 2);
+  const shopBound = (shop: Group[], prices: readonly number[]) => {
+    const rule = shop[0]!.seller.shipping;
+    let base = 0;
+    let cheapest = Infinity;
+    let tenth = 0;
+    let quarter = 0;
+    let half = 0;
+    let full = 0;
+    for (const g of shop) {
+      const dual = prices[g.k]!;
+      cheapest = Math.min(cheapest, g.prefix[0]! - dual);
+      let prev = 0;
+      for (const cost of g.prefix) {
+        const p = cost - prev;
+        prev = cost;
+        base += Math.min(0, p - dual);
+        tenth += Math.min(0, 0.9 * p - dual);
+        quarter += Math.min(0, 0.75 * p - dual);
+        half += Math.min(0, 0.5 * p - dual);
+        full -= dual;
+      }
+    }
+    base += Math.max(0, cheapest); // Opening a shop requires at least one copy.
+    let delta = packagePrice(rule) + base;
+    if (rule._tag === 'Threshold') {
+      const t = rule.threshold;
+      delta = Math.min(delta, rule.over + Math.max(base, tenth + 0.1 * t, quarter + 0.25 * t, half + 0.5 * t, full + t));
+    }
+    return delta;
+  };
+
+  // A shop that cannot have negative reduced cost at the price ceiling
+  // cannot contribute to the dual anywhere in the refinement box.
+  const ceiling = pi.map((p) => p + 0.04);
+  const active: Group[][] = [];
+  let work = 0;
+  for (const shop of shops) {
+    if (shopBound(shop, ceiling) >= 0) continue;
+    active.push(shop);
+    work += shop.length;
+  }
+  let prices = pi;
+  let lower = 0;
+  if (work <= 10_000) {
+    ({ prices, lower } = refinePrices(active, need, pi, ceiling));
+  } else {
+    for (let k = 0; k < need.length; k++) lower += pi[k]! * need[k]!;
+    for (const shop of active) lower += Math.min(0, shopBound(shop, pi));
+  }
+  // An otherwise optional shop costs at least its positive reduced cost.
+  const kept: Group[] = [];
+  for (const shop of shops) {
+    if (lower + Math.max(0, shopBound(shop, prices)) <= ub + EPS) kept.push(...shop);
+  }
+  return { groups: kept.length === groups.length ? groups : kept, seed: { sellers: winningShops, prices, cost: ub } };
 }
 
 /** Global item-only cost floor `cMin[k]` and `need[k]`-th cheapest price `maxBaseR[k]` across all surviving groups. */
@@ -777,7 +1041,7 @@ function pruneByGlobalUb(
         continue;
       }
       if (keepLen < g.listings.length) {
-        g.listings = g.listings.slice(0, keepLen);
+        trimTail(g, keepLen);
         changed = true;
         droppedInSeller = true;
       }
@@ -883,6 +1147,7 @@ interface Offer {
   readonly threshold: number;
   noOverpay: boolean;
   reqMask: number;
+  reqMaskHi: number;
   needSum: number;
   /** requirement index -> cost[u-1] of the cheapest u copies, u <= min(need, stock). */
   readonly costs: Map<number, number[]>;
@@ -892,12 +1157,12 @@ interface Offer {
 /**
  * Exact seller dominance pruning for both Flat and Threshold (T1-T4) sellers.
  * Uses per-seller dominator threshold `D(s) = Math.min(pkgBound, sum_{k in K(s)} need[k])`
- * (valid for all `maxPackages`), `byReq` sorted by `packagePrice` for early exit,
- * and a 32-bit `reqMask` pre-filter when `R <= 30`.
+ * (valid for all `maxPackages`). Scan the shortest prefix of possible competitors:
+ * a dominator must match every first-copy price and cover every requirement.
  */
 function dropDominatedSellers(groups: readonly Group[], need: readonly number[], pkgBound: number): Group[] {
   const R = need.length;
-  const useMask = R <= 30;
+  const byReq: { price: number; offer: Offer }[][] = Array.from({ length: R }, () => []);
   const offers = new Map<SellerId, Offer>();
 
   for (const g of groups) {
@@ -913,34 +1178,30 @@ function dropDominatedSellers(groups: readonly Group[], need: readonly number[],
         threshold: isFlat ? Infinity : rule.threshold,
         noOverpay: true,
         reqMask: 0,
+        reqMaskHi: 0,
         needSum: 0,
         costs: new Map(),
         groups: [],
       };
       offers.set(g.seller.sellerId, offer);
     }
-    const costs = cheapestPrefix(g.listings, need[g.k]!);
+    const costs = g.prefix;
     const cap = costs.length;
     if (cap > 0 && !offer.flat && offer.noOverpay && dearestUnits(g.listings, cap) > costs[cap - 1]! + EPS) {
       offer.noOverpay = false;
     }
-    if (useMask) offer.reqMask |= 1 << g.k;
+    // Above 64 requirements collisions only weaken the filter; costs are checked below.
+    if (g.k & 32) offer.reqMaskHi |= 1 << g.k;
+    else offer.reqMask |= 1 << g.k;
     offer.needSum += need[g.k]!;
     offer.costs.set(g.k, costs);
     offer.groups.push(g);
+    byReq[g.k]!.push({ price: costs[0]!, offer });
   }
-
-  const byReq: Offer[][] = Array.from({ length: R }, () => []);
-  for (const offer of offers.values()) {
-    for (const k of offer.costs.keys()) byReq[k]!.push(offer);
-  }
-  for (let k = 0; k < R; k++) {
-    byReq[k]!.sort((a, b) => a.packagePrice - b.packagePrice);
-  }
+  for (const row of byReq) row.sort((a, b) => a.price - b.price);
 
   const dominates = (t: Offer, s: Offer): boolean => {
     if (t === s || t.costs.size < s.costs.size || t.packagePrice > s.packagePrice + EPS) return false;
-    if (useMask && (t.reqMask & s.reqMask) !== s.reqMask) return false;
 
     let strictly = t.packagePrice < s.packagePrice - EPS || t.costs.size > s.costs.size;
     let allCostsEqual = true;
@@ -989,16 +1250,28 @@ function dropDominatedSellers(groups: readonly Group[], need: readonly number[],
   for (const s of offers.values()) {
     const limit = Math.max(1, Math.min(pkgBound, s.needSum));
     let dominators = 0;
-    let scan: Offer[] | null = null;
-    for (const k of s.costs.keys()) {
+    let scan = byReq[s.groups[0]!.k]!;
+    let end = Infinity;
+    for (const [k, costs] of s.costs) {
       const list = byReq[k]!;
-      if (!scan || list.length < scan.length) scan = list;
+      const max = costs[0]! + EPS;
+      let lo = 0;
+      let hi = list.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (list[mid]!.price <= max) lo = mid + 1;
+        else hi = mid;
+      }
+      if (lo < end) {
+        scan = list;
+        end = lo;
+        if (end <= limit) break; // Includes s itself.
+      }
     }
-    if (scan) {
-      const maxPkg = s.packagePrice + EPS;
-      for (let i = 0; i < scan.length; i++) {
-        const t = scan[i]!;
-        if (t.packagePrice > maxPkg) break;
+    if (end > limit) {
+      for (let i = 0; i < end; i++) {
+        const t = scan[i]!.offer;
+        if ((t.reqMask & s.reqMask) !== s.reqMask || (t.reqMaskHi & s.reqMaskHi) !== s.reqMaskHi) continue;
         if (dominates(t, s) && ++dominators >= limit) break;
       }
     }
@@ -1015,7 +1288,7 @@ function dropDominatedSellers(groups: readonly Group[], need: readonly number[],
  * 4. Multi-start greedy UB + global UB seller/listing pruning & demotion (valid for all `maxPackages`).
  * 5. Two-regime package bound + Flat & Threshold (T1-T4) seller dominance with per-seller bound `min(pkgBound, Q(s))`.
  */
-function reduceGroups(groups: Group[], need: readonly number[], maxPackages: number | null, startPlan: Plan | null): Group[] {
+function reduceGroups(groups: Group[], need: readonly number[], maxPackages: number | null, startPlan: Plan | null, seed?: PreparedModel['seed']): Group[] {
   demoteUnreachable(groups, need);
   let current = pruneSingleReqSellers(groups, need);
 
@@ -1023,7 +1296,8 @@ function reduceGroups(groups: Group[], need: readonly number[], maxPackages: num
     current = pruneStandaloneSplit(current, need);
   }
 
-  const ub = computeGreedyUb(current, need, maxPackages, startPlan);
+  const ub = seed ? Math.min(seed.cost, startPlan?.shortfall.length === 0 ? startPlan.total : Infinity)
+    : computeGreedyUb(current, need, maxPackages, startPlan);
   let floors = computeGlobalItemFloors(current, need);
   const ubPruned = pruneByGlobalUb(current, need, ub, floors);
   if (ubPruned.changed) {
@@ -1040,7 +1314,7 @@ function reduceGroups(groups: Group[], need: readonly number[], maxPackages: num
 function validateStartPlan(
   start: Plan,
   requirements: readonly Requirement[],
-  groups: ReadonlyMap<number, Group>,
+  groups: ReadonlyMap<number, RawGroup>,
   maxPackages: number | null,
 ): Plan | null {
   if (maxPackages !== null && start.orders.length > maxPackages) return null;
@@ -1119,7 +1393,7 @@ export function prepareModel(input: SolveInput): PreparedModel | null {
   const directSeller = normalizeSeller(DIRECT_SELLER);
   const excluded = new Set(options.excludedSellers.map((s) => s.key));
   const conditions = new Set(options.conditions);
-  const rawGroups = new Map<number, Group>();
+  const rawGroups = new Map<number, RawGroup>();
 
   for (const listing of input.listings) {
     const k = reqOfProduct.get(listing.productId);
@@ -1202,10 +1476,28 @@ export function prepareModel(input: SolveInput): PreparedModel | null {
     const nk = reqRemap[g.k]!;
     if (nk < 0) continue;
     const prunedListings = prune(g.listings, g.seller.shipping, need[nk]!);
-    if (prunedListings.length > 0) activeGroups.push({ k: nk, seller: g.seller, listings: prunedListings });
+    activeGroups.push({ k: nk, seller: g.seller, listings: prunedListings, prefix: cheapestPrefix(prunedListings, need[nk]!) });
   }
 
-  const reduced = reduceGroups(activeGroups, need, options.maxPackages, startPlan);
+  let reduced: Group[];
+  let seed: PreparedModel['seed'];
+  if (options.maxPackages === 1) {
+    // Shortfall dominates cost. With one package, only the shops tied
+    // for maximum coverage can win, even when no shop covers everything.
+    const coverage = new Map<SellerId, number>();
+    let most = 0;
+    for (const g of activeGroups) {
+      const id = g.seller.sellerId;
+      const count = (coverage.get(id) ?? 0) + g.prefix.length;
+      coverage.set(id, count);
+      most = Math.max(most, count);
+    }
+    reduced = activeGroups.filter((g) => coverage.get(g.seller.sellerId) === most);
+  } else {
+    const screened = screenMarket(activeGroups, need, options.maxPackages);
+    seed = screened.seed;
+    reduced = reduceGroups(screened.groups, need, options.maxPackages, startPlan, seed);
+  }
 
   const bySeller = new Map<SellerId, { seller: Seller; groups: PreparedGroup[] }>();
   let maxListingPrice = 0;
@@ -1230,6 +1522,7 @@ export function prepareModel(input: SolveInput): PreparedModel | null {
   const penalty = Math.max(1000, Math.ceil(totalNeed * maxListingPrice + maxPkgsForPenalty * maxPackageShip + 1000));
 
   return {
+    seed,
     requirements,
     need,
     fixedShortfall,

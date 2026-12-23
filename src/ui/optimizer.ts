@@ -1,7 +1,7 @@
 import { Cause, Effect, Exit, FiberHandle, Option, Predicate, Scope } from 'effect';
 import { RpcClient, RpcClientError, type RpcGroup } from 'effect/rpc';
 import { buildRequirements } from '@/catalog';
-import type { CartLine, Listing, Plan, ProductId, Progress, Requirement, Seller, SellerId, SolveInput, SolveOptions } from '@/core/domain';
+import type { CartLine, Plan, ProductId, Progress, Requirement, Seller, SellerId, SolveInput, SolveOptions } from '@/core/domain';
 import { portClientProtocol } from '@/core/port-rpc';
 // Not '@/solver': its index starts the solver worker, which would pull the worker (and its inlined WebAssembly) into the background bundle.
 import { warmSolverHost } from '@/solver/host';
@@ -10,6 +10,7 @@ import type { SolveEvent, SolverError } from '@/solver/solve';
 import { cardPrintings } from '@/tcgdex';
 import { TCG_PORT, TcgRpcs, collectProgress } from '@/tcgplayer/rpcs';
 import { type Event, type Session, type State, initialState, requirementQuantity, transition } from './machine';
+import { Market } from './market';
 import { loadOptions, loadPins, saveOptions, savePins } from './settings';
 
 const CART_URL = 'https://www.tcgplayer.com/cart';
@@ -173,8 +174,7 @@ export function createOptimizer(solve: Solve, warm: () => void = warmSolverHost)
   });
 
   const sellers = new Map<SellerId, Seller>();
-  /** Listings per product for one condition set, so a re-solve fetches only products not seen yet. */
-  let listingCache = { conditions: '', byProduct: new Map<ProductId, Listing[]>() };
+  let market = new Market();
   const reportProgress = (progress: Progress) => dispatch({ _tag: 'ProgressMade', progress });
 
   const ensureSellers = (sellerIds: readonly SellerId[], onProgress: (progress: Progress) => Effect.Effect<void>) =>
@@ -244,25 +244,15 @@ export function createOptimizer(solve: Solve, warm: () => void = warmSolverHost)
       yield* dispatch({ _tag: 'OptimizeStarted' });
       if (requirements.length > 0) warm();
 
-      const conditions = options.conditions.toSorted().join('|');
-      if (listingCache.conditions !== conditions) listingCache = { conditions, byProduct: new Map() };
-      const { byProduct } = listingCache;
       const productIds = [...new Set(requirements.flatMap((r) => r.candidates))];
-      const missing = productIds.filter((id) => !byProduct.has(id));
+      const missing = market.missing(productIds, options.conditions);
       if (missing.length > 0) {
         const client = yield* tcg;
         const fetched = yield* collectProgress(client.FetchListings({ productIds: missing, conditions: options.conditions }), reportProgress);
-        for (const id of missing) byProduct.set(id, []);
-        for (const listing of fetched) byProduct.get(listing.productId)?.push(listing);
+        market.store(missing, options.conditions, fetched);
       }
-      const allListings = productIds.flatMap((id) => byProduct.get(id) ?? []);
-      const listings = options.includeDirect ? allListings : allListings.filter((l) => !l.direct);
-      const excludedKeys = new Set(options.excludedSellers.map((s) => s.key));
-      const neededSellerIds = new Set<SellerId>();
-      for (const l of listings) {
-        if (!l.direct && !excludedKeys.has(l.sellerKey)) neededSellerIds.add(l.sellerId);
-      }
-      yield* ensureSellers([...neededSellerIds], reportProgress);
+      const { listings, neededSellerIds } = market.select(productIds, options);
+      yield* ensureSellers(neededSellerIds, reportProgress);
 
       // The plan resumed from stays takeable until the solver finds a better one.
       incumbent = resume?.start ?? null;
@@ -425,7 +415,7 @@ export function createOptimizer(solve: Solve, warm: () => void = warmSolverHost)
             () => Effect.void,
           );
           // The cart now holds those listings, so their quantities and prices have moved.
-          listingCache = { conditions: '', byProduct: new Map() };
+          market = new Market();
           yield* dispatch({ _tag: 'CartReplaced', results, cost: cart.length > 0 ? evaluateCart(cart, sellers) : null });
         }).pipe(
           Effect.catchCause((cause) =>

@@ -83,6 +83,19 @@ pnpm compile        # type-check
 `.local-fixtures/`) and checks the totals against an independent PuLP/CBC model:
 `bun scripts/check-fixture.ts`.
 
+For the captured 70-copy market in `.local-fixtures/cart70/`, run `bun scripts/check-cart70.ts`.
+It reports preparation and search separately, excluding WebAssembly startup. Without private
+fixtures, `bun scripts/bench-solver.ts` generates a deterministic **synthetic** market with
+35 requirements, 138,000 listings and 13,000 sellers. Change the price mix with `--prices=bulk`
+or `--prices=rare`, the cart size with `--size=70` (140 copies), or the search budget with
+`--seconds=5`. Use `--seconds=Infinity` to run the benchmark without a search deadline.
+Compare plan totals, shortfall and `optimal` versus `feasible` alongside timings:
+a timeout is not a proof of optimality.
+
+`lean proofs/CartBounds.lean` checks the mathematical pruning rules with Lean 4.19.0
+and its standard library. This verifies the bounds, not the TypeScript implementation
+or HiGHS. The solver tests compare computed prices with exhaustive search.
+
 ## Building and publishing
 
 ```sh

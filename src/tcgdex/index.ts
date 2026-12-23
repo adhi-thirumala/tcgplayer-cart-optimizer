@@ -65,12 +65,36 @@ const getJson = <S extends Schema.Top & { readonly DecodingServices: never }>(pa
 /** Printed card text never changes, so a fetched card is stored for good. */
 const cardKey = (id: string) => `local:tcgdex:${id}` as const;
 
+// Persistent wire format: append fields only. The storage key already carries the id.
+const fields = [
+  'localId', 'name', 'category', 'hp', 'types', 'stage', 'abilities', 'attacks', 'weaknesses',
+  'resistances', 'retreat', 'trainerType', 'energyType', 'effect',
+] as const satisfies readonly (keyof DexCard)[];
+
+export function packCard(card: DexCard) {
+  const values: unknown[] = [card.set.cardCount.official];
+  for (const field of fields) values.push(card[field] ?? null);
+  while (values.at(-1) === null) values.pop();
+  return values;
+}
+
+const decodeCard = Schema.decodeUnknownOption(DexCard);
+
+export function unpackCard(id: string, value: unknown) {
+  if (!Array.isArray(value)) return decodeCard(value); // Previously stored full cards.
+  const card: Record<string, unknown> = { id, set: { cardCount: { official: value[0] } } };
+  for (const [i, field] of fields.entries()) {
+    if (value[i + 1] != null) card[field] = value[i + 1];
+  }
+  return decodeCard(card);
+}
+
 const card = (id: string) =>
   Effect.gen(function* () {
-    const stored = Schema.decodeUnknownOption(DexCard)(yield* Effect.promise(() => storage.getItem<unknown>(cardKey(id))));
+    const stored = unpackCard(id, yield* Effect.promise(() => storage.getItem<unknown>(cardKey(id))));
     if (Option.isSome(stored)) return stored.value;
     const fetched = yield* getJson(`/cards/${encodeURIComponent(id)}`, DexCard);
-    yield* Effect.promise(() => storage.setItem(cardKey(id), fetched));
+    yield* Effect.promise(() => storage.setItem(cardKey(id), packCard(fetched)));
     return fetched;
   });
 

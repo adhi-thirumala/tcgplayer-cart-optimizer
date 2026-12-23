@@ -1,6 +1,7 @@
 import type { Highs, Model, Solution } from 'highs';
 import type { Listing, Plan, PlanItem, PlanOrder, Requirement, Seller, Shortfall } from '@/core/domain';
-import { type PreparedGroup, type PreparedModel, assemblePlan, cents, money, shippingFor } from './model';
+import { type PreparedGroup, type PreparedModel, assemblePlan, cents, isSellerExactCents, money, shippingFor } from './model';
+import { searchResidual } from './residual';
 
 /**
  * Exact Dantzig-Wolfe Branch-and-Price solver for the TCGplayer cart problem.
@@ -11,7 +12,7 @@ import { type PreparedGroup, type PreparedModel, assemblePlan, cents, money, shi
  *
  * Decomposing by seller solves the convex hull of each seller's integer orders
  * directly in the pricing subproblem:
- *   - Master LP (HiGHS, persistent continuous dual-simplex):
+ *   - Master LP (HiGHS, persistent continuous simplex):
  *       min  Σ c_{s,p} λ_{s,p} + M Σ m_r
  *       s.t. Σ u_{s,p,r} λ_{s,p} + m_r = q_r       ∀ r   (dual π_r)
  *            minPkgs ≤ Σ λ_{s,p} ≤ maxPkgs               (dual μ)
@@ -53,7 +54,6 @@ interface GroupOption {
 
 interface CompiledGroup {
   readonly reqIdx: number;
-  readonly need: number;
   readonly listings: readonly Listing[];
   /** Price buckets sorted ascending by price (same-price listings merged). */
   readonly buckets: readonly PriceBucket[];
@@ -64,8 +64,8 @@ interface CompiledGroup {
   readonly cheapPrefixSum: Float64Array;
   /** `max_{0 <= u <= hi} (dearestSum(u) - cheapSum(u))` for `hi = 0..cheapPrices.length`, or null when single-bucket. */
   readonly maxOverpayPrefix: Float64Array | null;
-  /** Exact discrete `(u, subCents)` choices sorted by `subCents` descending, or null when MIP pricer is used. */
-  readonly options: readonly GroupOption[] | null;
+  /** Expand discrete choices only for groups that reach exact threshold pricing. */
+  options?: readonly GroupOption[] | null;
 }
 
 interface CompiledSeller {
@@ -75,7 +75,7 @@ interface CompiledSeller {
   readonly maxSubCents: number;
   readonly maxSubFloat: number;
   readonly exactCents: boolean;
-  readonly useMipPricer: boolean;
+  useMipPricer: boolean;
 }
 
 type BucketTakeList = ReadonlyArray<readonly [number, number]>;
@@ -116,10 +116,12 @@ interface SellerOrderSeed {
   readonly overThreshold: boolean;
 }
 
-interface ParetoGroupOpt {
-  readonly w: number;
-  readonly d: number;
-  readonly oi: number;
+interface ThresholdBound {
+  readonly lb: number;
+  /** Marginal cost of reaching the threshold in the fractional relaxation. */
+  readonly slope: number;
+  /** Feasible cost after rounding the last copy up, unless fictitious overpay slack was used. */
+  readonly ceiling: number;
 }
 
 const EPS = 1e-6;
@@ -127,30 +129,15 @@ const REPORT_INTERVAL_SEC = 0.25;
 const MAX_DP_THRESHOLD_CENTS = 10000;
 const MAX_GROUP_DP_STATES = 400;
 const MAX_PARETO_FRONTIER = 2500;
-
-const isExactCent = (v: number) => Math.abs(v * 100 - Math.round(v * 100)) < 1e-6;
-
-function isSellerExactCents(seller: Seller, groups: readonly PreparedGroup[]): boolean {
-  const sh = seller.shipping;
-  if (sh._tag === 'Flat') {
-    if (!isExactCent(sh.price)) return false;
-  } else if (!isExactCent(sh.under) || !isExactCent(sh.over) || !isExactCent(sh.threshold)) {
-    return false;
-  }
-  for (const g of groups) {
-    for (const l of g.listings) if (!isExactCent(l.price)) return false;
-  }
-  return true;
-}
-
-function checkAllExactCents(prepared: PreparedModel): boolean {
-  for (const ps of prepared.sellers) {
-    if (!isSellerExactCents(ps.seller, ps.groups)) return false;
-  }
-  return true;
-}
+const NO_UNITS = new Int32Array(0);
 
 function enumerateGroupOptions(buckets: readonly PriceBucket[], need: number, threshCents: number): GroupOption[] | null {
+  if (buckets.length === 1) {
+    const b = buckets[0]!;
+    const out: GroupOption[] = [];
+    for (let u = b.cap; u > 0; u--) out.push({ u, subCents: u * b.priceCents, bucketTakes: [[0, u]] });
+    return out;
+  }
   const states: Array<{ subs: Map<number, BucketTakeList>; minOverT: number; minOverTakes: BucketTakeList | null }> = Array.from(
     { length: need + 1 },
     () => ({ subs: new Map(), minOverT: Infinity, minOverTakes: null }),
@@ -203,7 +190,7 @@ function compileSeller(idx: number, seller: Seller, groups: readonly PreparedGro
   const exactCents = isSellerExactCents(seller, groups);
   const isThresh = seller.shipping._tag === 'Threshold';
   const threshCents = isThresh ? cents(seller.shipping.threshold) : 0;
-  let useMipPricer = isThresh && (!exactCents || threshCents > MAX_DP_THRESHOLD_CENTS);
+  const useMipPricer = isThresh && (!exactCents || threshCents > MAX_DP_THRESHOLD_CENTS);
   const compiledGroups: CompiledGroup[] = [];
   let maxSubCents = 0;
   let maxSubFloat = 0;
@@ -211,18 +198,16 @@ function compileSeller(idx: number, seller: Seller, groups: readonly PreparedGro
   for (const pg of groups) {
     const q = need[pg.reqIdx]!;
     // Merge listings with the same price into buckets while preserving exact listing objects.
-    const buckets: PriceBucket[] = [];
+    const buckets: { price: number; priceCents: number; cap: number; listings: Listing[] }[] = [];
     let totalCap = 0;
     for (const l of pg.listings) {
       const pc = cents(l.price);
       const prev = buckets[buckets.length - 1];
       if (prev && (exactCents ? prev.priceCents === pc : Math.abs(prev.price - l.price) < 1e-9)) {
-        buckets[buckets.length - 1] = {
-          price: prev.price,
-          priceCents: prev.priceCents,
-          cap: Math.min(q, prev.cap + l.quantity),
-          listings: [...prev.listings, l],
-        };
+        if (prev.cap < q) {
+          prev.cap = Math.min(q, prev.cap + l.quantity);
+          prev.listings.push(l);
+        }
       } else {
         buckets.push({ price: l.price, priceCents: pc, cap: Math.min(q, l.quantity), listings: [l] });
       }
@@ -270,22 +255,14 @@ function compileSeller(idx: number, seller: Seller, groups: readonly PreparedGro
       maxSubFloat += cheapLen * b.price;
     }
 
-    let options: GroupOption[] | null = null;
-    if (isThresh && !useMipPricer) {
-      options = enumerateGroupOptions(buckets, q, threshCents);
-      if (!options) useMipPricer = true;
-    }
-
     compiledGroups.push({
       reqIdx: pg.reqIdx,
-      need: q,
       listings: pg.listings,
       buckets,
       cheapPrices,
       cheapCents,
       cheapPrefixSum,
       maxOverpayPrefix,
-      options,
     });
   }
 
@@ -346,12 +323,12 @@ function fastOverThresholdLB(
   pi: Float64Array,
   minUs: Int32Array | null,
   maxUs: Int32Array | null,
-): number {
+): ThresholdBound | null {
   const { seller, groups } = cs;
-  if (seller.shipping._tag !== 'Threshold') return Infinity;
+  if (seller.shipping._tag !== 'Threshold') return null;
   const T = seller.shipping.threshold;
   const over = seller.shipping.over;
-  if (cs.maxSubFloat < T - EPS) return Infinity;
+  if (cs.maxSubFloat < T - EPS) return null;
 
   let baseCost = over;
   let baseSub = 0;
@@ -379,16 +356,21 @@ function fastOverThresholdLB(
     }
   }
 
-  if (baseSub >= T - 1e-9) return baseCost;
+  if (baseSub >= T - 1e-9) return { lb: baseCost, slope: 0, ceiling: baseCost };
   let deficit = T - baseSub;
-  if (maxExtraSlack > 0) posItems.push({ weight: maxExtraSlack, cost: maxExtraSlack, ratio: 1.0 });
+  const slack = { weight: maxExtraSlack, cost: maxExtraSlack, ratio: 1 };
+  if (maxExtraSlack > 0) posItems.push(slack);
   posItems.sort((a, b) => a.ratio - b.ratio);
+  let real = true;
   for (const it of posItems) {
-    if (it.weight >= deficit) return baseCost + deficit * it.ratio;
+    if (it === slack) real = false;
+    if (it.weight >= deficit - 1e-9) {
+      return { lb: baseCost + deficit * it.ratio, slope: Math.min(1, it.ratio), ceiling: real ? baseCost + it.cost : Infinity };
+    }
     baseCost += it.cost;
     deficit -= it.weight;
   }
-  return Infinity;
+  return null;
 }
 
 /** Exact single-seller over-threshold pricer using a tiny HiGHS MIP (fallback for non-exact cents or huge state spaces). */
@@ -493,371 +475,144 @@ function priceOverThresholdWithMIP(
   return out;
 }
 
-/** Largest index `i` in `[0, len - 1]` with `arr[i] >= target` (given `arr` strictly descending and `arr[0] >= target`). */
-function lastIndexGeDesc(arr: Int32Array, len: number, target: number): number {
-  let lo = 0;
-  let hi = len - 1;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    if (arr[mid]! >= target) lo = mid;
-    else hi = mid - 1;
-  }
-  return lo;
+interface State {
+  readonly w: number;
+  readonly cost: number;
+  readonly prev: State | null;
+  readonly choice: GroupOption | null;
 }
 
 /**
- * Exact Pareto-pruned sparse over-threshold DP over `(w, cost)` states.
- * Returns:
- * - `PricingOrder` if an over-threshold order beats `costLimit + over`,
- * - `'none'` if proven no over-threshold order can beat `costLimit + over`,
- * - `'overflow'` if dynamic frontier exceeds `MAX_PARETO_FRONTIER` (caller falls back to exact MIP).
+ * Exact threshold knapsack. At shadow price a, every completion spending
+ * at least W more costs >= a*W + sum(min(cost - a*spend)) over its groups.
+ * Use both a=0 and the fractional cutoff slope. This also bounds how much
+ * any individual option can deviate from its group's relaxed optimum.
  */
-function priceOverThresholdParetoDP(
-  cs: CompiledSeller,
-  pi: Float64Array,
-  minUs: Int32Array | null,
-  maxUs: Int32Array | null,
-  TCents: number,
-  over: number,
-  costLimit: number,
-  needOrder: boolean,
-): PricingOrder | 'none' | 'overflow' {
-  const { groups } = cs;
-  const G = groups.length;
-  if (G === 0) return 'none';
+class ThresholdDP {
+  // Scratch indexed by capped subtotal in cents. Only touched cells are cleared.
+  private costs = new Float64Array(0);
+  private origins = new Int32Array(0);
+  private choices = new Int32Array(0);
+  private readonly touched: number[] = [];
 
-  // Step 1: Per-group exact Pareto filtering (strictly decreasing w and strictly decreasing d).
-  const groupOpts: ParetoGroupOpt[][] = new Array(G);
-  const gMaxW = new Int32Array(G);
-  const gMinD = new Float64Array(G);
+  price(
+    cs: CompiledSeller,
+    pi: Float64Array,
+    minUs: Int32Array | null,
+    maxUs: Int32Array | null,
+    target: number,
+    over: number,
+    limit: number,
+    slope: number,
+    needOrder: boolean,
+  ): PricingOrder | 'none' | 'overflow' {
+    const groups = cs.groups;
+    const n = groups.length;
+    const suffix = new Float64Array(n + 1);
+    const adjusted = new Float64Array(n + 1);
+    const reach = new Float64Array(n + 1);
 
-  for (let g = 0; g < G; g++) {
-    const grp = groups[g]!;
-    const pr = pi[grp.reqIdx]!;
-    const lo = minUs ? minUs[g]! : 0;
-    const hi = maxUs ? maxUs[g]! : grp.cheapPrices.length;
-    const rawOpts = grp.options!;
-    const filtered: ParetoGroupOpt[] = [];
-
-    let bestOverD = Infinity;
-    let bestOverOi = -1;
-    let oi = 0;
-
-    // Raw options are pre-sorted descending by subCents: collapse all subCents >= TCents first.
-    while (oi < rawOpts.length) {
-      const opt = rawOpts[oi]!;
-      if (opt.subCents < TCents) break;
-      if (opt.u >= lo && opt.u <= hi) {
-        const d = opt.subCents / 100 - opt.u * pr;
-        if (d < bestOverD) {
-          bestOverD = d;
-          bestOverOi = oi;
+    for (let g = n - 1; g >= 0; g--) {
+      const grp = groups[g]!;
+      const pr = pi[grp.reqIdx]!;
+      const lo = minUs ? minUs[g]! : 0;
+      const hi = maxUs ? maxUs[g]! : grp.cheapPrices.length;
+      let cheap = 0;
+      let dual = 0;
+      for (let i = 0; i < hi; i++) {
+        const p = grp.cheapCents[i]! / 100;
+        cheap += i < lo ? p - pr : Math.min(0, p - pr);
+        dual += i < lo ? (1 - slope) * p - pr : Math.min(0, (1 - slope) * p - pr);
+      }
+      suffix[g] = suffix[g + 1]! + cheap;
+      adjusted[g] = adjusted[g + 1]! + dual;
+      if (!grp.options) {
+        grp.options = enumerateGroupOptions(grp.buckets, grp.cheapPrices.length, target);
+        if (!grp.options) {
+          cs.useMipPricer = true;
+          return 'overflow';
         }
       }
-      oi++;
+      reach[g] = reach[g + 1]! + grp.options[0]!.subCents;
+    }
+    const slack = limit - adjusted[0]! - slope * target / 100;
+    if (slack <= 0 || reach[0]! < target || suffix[0]! >= limit) return 'none';
+
+    if (this.costs.length <= target) {
+      this.costs = new Float64Array(target + 1).fill(Infinity);
+      this.origins = new Int32Array(target + 1);
+      this.choices = new Int32Array(target + 1);
+    }
+    const { costs, origins, choices, touched } = this;
+    let frontier: State[] = [{ w: 0, cost: 0, prev: null, choice: null }];
+    for (let g = 0; g < n; g++) {
+      const grp = groups[g]!;
+      const options = grp.options!;
+      const pr = pi[grp.reqIdx]!;
+      const lo = minUs ? minUs[g]! : 0;
+      const hi = maxUs ? maxUs[g]! : grp.cheapPrices.length;
+      const maxAdjusted = adjusted[g]! - adjusted[g + 1]! + slack;
+      const minSpend = target - reach[g + 1]!;
+      let bestOption = Infinity;
+
+      // Both options and frontier are ordered by descending spend. Skip
+      // dominated options, and collapse equal subtotals before the next stage.
+      for (let j = 0; j <= options.length; j++) {
+        const opt = options[j]; // last alternative buys zero
+        const u = opt?.u ?? 0;
+        if (u < lo || u > hi) continue;
+        const spend = opt?.subCents ?? 0;
+        if (frontier[0]!.w + spend < minSpend) break;
+        const d = spend / 100 - u * pr;
+        if (d >= bestOption) continue;
+        bestOption = d;
+        if (d - slope * spend / 100 >= maxAdjusted) continue;
+        for (let i = 0; i < frontier.length; i++) {
+          const prev = frontier[i]!;
+          const w = Math.min(target, prev.w + spend);
+          if (w < minSpend) break;
+          const cost = prev.cost + d;
+          if (cost >= costs[w]! || cost + suffix[g + 1]! >= limit ||
+              cost + adjusted[g + 1]! + slope * (target - w) / 100 >= limit) continue;
+          if (costs[w] === Infinity) touched.push(w);
+          costs[w] = cost;
+          origins[w] = i;
+          choices[w] = j;
+        }
+      }
+      if (touched.length === 0) return 'none';
+      touched.sort((a, b) => b - a);
+      const next: State[] = [];
+      let best = Infinity;
+      for (const w of touched) {
+        const cost = costs[w]!;
+        costs[w] = Infinity;
+        if (cost >= best) continue;
+        best = cost;
+        next.push({ w, cost, prev: needOrder ? frontier[origins[w]!]! : null, choice: options[choices[w]!] ?? null });
+      }
+      touched.length = 0;
+      if (next.length > MAX_PARETO_FRONTIER) return 'overflow';
+      frontier = next;
     }
 
-    let minDSoFar = Infinity;
-    if (bestOverOi >= 0) {
-      filtered.push({ w: TCents, d: bestOverD, oi: bestOverOi });
-      minDSoFar = bestOverD;
+    const lb = over + frontier[0]!.cost;
+    if (!needOrder) return { lb, cost: Infinity, units: NO_UNITS, overThreshold: true, bucketTakes: null };
+    const units = new Int32Array(n);
+    const bucketTakes: Array<BucketTakeList | null> = new Array(n).fill(null);
+    let sub = 0;
+    let state = frontier[0]!;
+    for (let g = n - 1; g >= 0; g--) {
+      const opt = state.choice;
+      if (opt) {
+        units[g] = opt.u;
+        bucketTakes[g] = opt.bucketTakes;
+        sub += opt.subCents;
+      }
+      state = state.prev!;
     }
-
-    // Remaining options have subCents < TCents in descending subCents order.
-    while (oi < rawOpts.length) {
-      const opt = rawOpts[oi]!;
-      if (opt.u >= lo && opt.u <= hi) {
-        const w = opt.subCents;
-        const d = w / 100 - opt.u * pr;
-        const n = filtered.length;
-        if (n > 0 && filtered[n - 1]!.w === w) {
-          if (d < filtered[n - 1]!.d) {
-            filtered[n - 1] = { w, d, oi };
-            minDSoFar = d;
-          }
-        } else if (d < minDSoFar) {
-          filtered.push({ w, d, oi });
-          minDSoFar = d;
-        }
-      }
-      oi++;
-    }
-
-    if (lo === 0) {
-      const n = filtered.length;
-      if (n > 0 && filtered[n - 1]!.w === 0) {
-        if (0 < filtered[n - 1]!.d) {
-          filtered[n - 1] = { w: 0, d: 0, oi: -1 };
-          minDSoFar = 0;
-        }
-      } else if (0 < minDSoFar) {
-        filtered.push({ w: 0, d: 0, oi: -1 });
-        minDSoFar = 0;
-      }
-    }
-
-    if (filtered.length === 0) return 'none';
-    groupOpts[g] = filtered;
-    gMaxW[g] = filtered[0]!.w;
-    gMinD[g] = filtered[filtered.length - 1]!.d;
+    return { lb, cost: sub / 100 + over, units, overThreshold: true, bucketTakes };
   }
-
-  // Step 2: Suffix bounds for exact reachability and cost-cutoff pruning.
-  const suffixMaxW = new Int32Array(G + 1);
-  const suffixMinD = new Float64Array(G + 1);
-  for (let g = G - 1; g >= 0; g--) {
-    suffixMaxW[g] = suffixMaxW[g + 1]! + gMaxW[g]!;
-    suffixMinD[g] = suffixMinD[g + 1]! + gMinD[g]!;
-  }
-  if (suffixMaxW[0]! < TCents || suffixMinD[0]! >= costLimit) return 'none';
-
-  // Step 3: Sparse Pareto-frontier DP across groups.
-  let curW = new Int32Array(1);
-  let curC = new Float64Array(1);
-  curW[0] = 0;
-  curC[0] = 0;
-  let curLen = 1;
-
-  const stagePrev: Int32Array[] | null = needOrder ? new Array(G) : null;
-  const stageOpt: Int32Array[] | null = needOrder ? new Array(G) : null;
-
-  // Process groups 0 .. G - 2 (maintaining pruned Pareto frontier).
-  for (let g = 0; g < G - 1; g++) {
-    const opts = groupOpts[g]!;
-    const m = opts.length;
-    const remMaxW = suffixMaxW[g + 1]!;
-    const remMinD = suffixMinD[g + 1]!;
-
-    if (m === 1) {
-      const opt = opts[0]!;
-      const ow = opt.w;
-      const od = opt.d;
-      const ooi = opt.oi;
-      const target = TCents - ow;
-      const startI = curW[0]! >= target ? lastIndexGeDesc(curW, curLen, target) : 0;
-      const maxOut = curLen - startI;
-      const nextW = new Int32Array(maxOut);
-      const nextC = new Float64Array(maxOut);
-      const prevArr = needOrder ? new Int32Array(maxOut) : null;
-      const optArr = needOrder ? new Int32Array(maxOut) : null;
-      let nextLen = 0;
-      let minC = Infinity;
-
-      for (let i = startI; i < curLen; i++) {
-        let nw = curW[i]! + ow;
-        if (nw > TCents) nw = TCents;
-        if (nw + remMaxW < TCents) break;
-        const nc = curC[i]! + od;
-        if (nc < minC && nc + remMinD < costLimit) {
-          nextW[nextLen] = nw;
-          nextC[nextLen] = nc;
-          if (prevArr) {
-            prevArr[nextLen] = i;
-            optArr![nextLen] = ooi;
-          }
-          nextLen++;
-          minC = nc;
-        }
-      }
-
-      if (nextLen === 0) return 'none';
-      curW = nextW;
-      curC = nextC;
-      curLen = nextLen;
-      if (stagePrev) {
-        stagePrev[g] = prevArr!;
-        stageOpt![g] = optArr!;
-      }
-    } else if (m === 2) {
-      const opt0 = opts[0]!;
-      const opt1 = opts[1]!;
-      const w0 = opt0.w;
-      const d0 = opt0.d;
-      const oi0 = opt0.oi;
-      const w1 = opt1.w;
-      const d1 = opt1.d;
-      const oi1 = opt1.oi;
-
-      let i0 = curW[0]! >= TCents - w0 ? lastIndexGeDesc(curW, curLen, TCents - w0) : 0;
-      let i1 = curW[0]! >= TCents - w1 ? lastIndexGeDesc(curW, curLen, TCents - w1) : 0;
-
-      const cap = Math.min(MAX_PARETO_FRONTIER + 2, (curLen - i0) + (curLen - i1));
-      const nextW = new Int32Array(cap);
-      const nextC = new Float64Array(cap);
-      const prevArr = needOrder ? new Int32Array(cap) : null;
-      const optArr = needOrder ? new Int32Array(cap) : null;
-      let nextLen = 0;
-      let minC = Infinity;
-
-      while (i0 < curLen || i1 < curLen) {
-        let wA = -1;
-        if (i0 < curLen) {
-          wA = curW[i0]! + w0;
-          if (wA > TCents) wA = TCents;
-          if (wA + remMaxW < TCents) {
-            i0 = curLen;
-            wA = -1;
-          }
-        }
-        let wB = -1;
-        if (i1 < curLen) {
-          wB = curW[i1]! + w1;
-          if (wB > TCents) wB = TCents;
-          if (wB + remMaxW < TCents) {
-            i1 = curLen;
-            wB = -1;
-          }
-        }
-        if (wA < 0 && wB < 0) break;
-
-        let takeA: boolean;
-        if (wA < 0) takeA = false;
-        else if (wB < 0) takeA = true;
-        else if (wA !== wB) takeA = wA > wB;
-        else takeA = curC[i0]! + d0 <= curC[i1]! + d1;
-
-        let nw: number;
-        let nc: number;
-        let pIdx: number;
-        let oIdx: number;
-        if (takeA) {
-          nw = wA;
-          nc = curC[i0]! + d0;
-          pIdx = i0++;
-          oIdx = oi0;
-        } else {
-          nw = wB;
-          nc = curC[i1]! + d1;
-          pIdx = i1++;
-          oIdx = oi1;
-        }
-
-        if (nc < minC && nc + remMinD < costLimit) {
-          if (nextLen >= MAX_PARETO_FRONTIER) return 'overflow';
-          nextW[nextLen] = nw;
-          nextC[nextLen] = nc;
-          if (prevArr) {
-            prevArr[nextLen] = pIdx;
-            optArr![nextLen] = oIdx;
-          }
-          nextLen++;
-          minC = nc;
-        }
-      }
-
-      if (nextLen === 0) return 'none';
-      curW = nextW;
-      curC = nextC;
-      curLen = nextLen;
-      if (stagePrev) {
-        stagePrev[g] = prevArr!;
-        stageOpt![g] = optArr!;
-      }
-    } else {
-      // General m >= 3: collect reachable candidates per option (collapsing >= TCents head) then sort & Pareto-sweep.
-      const cands: Array<{ w: number; c: number; p: number; o: number }> = [];
-      for (let j = 0; j < m; j++) {
-        const opt = opts[j]!;
-        const ow = opt.w;
-        const od = opt.d;
-        const ooi = opt.oi;
-        if (curW[0]! + ow + remMaxW < TCents) break;
-        const startI = curW[0]! >= TCents - ow ? lastIndexGeDesc(curW, curLen, TCents - ow) : 0;
-        for (let i = startI; i < curLen; i++) {
-          let nw = curW[i]! + ow;
-          if (nw > TCents) nw = TCents;
-          if (nw + remMaxW < TCents) break;
-          const nc = curC[i]! + od;
-          if (nc + remMinD < costLimit) {
-            cands.push({ w: nw, c: nc, p: i, o: ooi });
-          }
-        }
-      }
-
-      if (cands.length === 0) return 'none';
-      cands.sort((a, b) => (b.w !== a.w ? b.w - a.w : a.c - b.c));
-
-      const cap = Math.min(MAX_PARETO_FRONTIER + 2, cands.length);
-      const nextW = new Int32Array(cap);
-      const nextC = new Float64Array(cap);
-      const prevArr = needOrder ? new Int32Array(cap) : null;
-      const optArr = needOrder ? new Int32Array(cap) : null;
-      let nextLen = 0;
-      let minC = Infinity;
-
-      for (let i = 0; i < cands.length; i++) {
-        const st = cands[i]!;
-        if (st.c < minC) {
-          if (nextLen >= MAX_PARETO_FRONTIER) return 'overflow';
-          nextW[nextLen] = st.w;
-          nextC[nextLen] = st.c;
-          if (prevArr) {
-            prevArr[nextLen] = st.p;
-            optArr![nextLen] = st.o;
-          }
-          nextLen++;
-          minC = st.c;
-        }
-      }
-
-      if (nextLen === 0) return 'none';
-      curW = nextW;
-      curC = nextC;
-      curLen = nextLen;
-      if (stagePrev) {
-        stagePrev[g] = prevArr!;
-        stageOpt![g] = optArr!;
-      }
-    }
-  }
-
-  // Last group (G - 1): remMaxW === 0, remMinD === 0 — find single min-cost transition reaching TCents.
-  const lastOpts = groupOpts[G - 1]!;
-  let bestFinalC = Infinity;
-  let bestFinalPrev = -1;
-  let bestFinalOi = -1;
-  for (let j = 0; j < lastOpts.length; j++) {
-    const opt = lastOpts[j]!;
-    if (curW[0]! + opt.w < TCents) break;
-    const idx = lastIndexGeDesc(curW, curLen, TCents - opt.w);
-    const nc = curC[idx]! + opt.d;
-    if (nc < bestFinalC && nc < costLimit) {
-      bestFinalC = nc;
-      bestFinalPrev = idx;
-      bestFinalOi = opt.oi;
-    }
-  }
-
-  if (bestFinalPrev < 0) return 'none';
-  const overLB = over + bestFinalC;
-  if (!needOrder) {
-    return { lb: overLB, cost: Infinity, units: new Int32Array(0), overThreshold: true, bucketTakes: null };
-  }
-
-  const units = new Int32Array(G);
-  const bucketTakes: Array<BucketTakeList | null> = new Array(G).fill(null);
-  let rawSubCents = 0;
-
-  if (bestFinalOi >= 0) {
-    const opt = groups[G - 1]!.options![bestFinalOi]!;
-    units[G - 1] = opt.u;
-    bucketTakes[G - 1] = opt.bucketTakes;
-    rawSubCents += opt.subCents;
-  }
-
-  let curIdx = bestFinalPrev;
-  for (let g = G - 2; g >= 0; g--) {
-    const oi = stageOpt![g]![curIdx]!;
-    if (oi >= 0) {
-      const opt = groups[g]!.options![oi]!;
-      units[g] = opt.u;
-      bucketTakes[g] = opt.bucketTakes;
-      rawSubCents += opt.subCents;
-    }
-    curIdx = stagePrev![g]![curIdx]!;
-  }
-
-  return { lb: overLB, cost: rawSubCents / 100 + over, units, overThreshold: true, bucketTakes };
 }
 
 /** Binary min-heap for best-first Branch-and-Price search. */
@@ -866,9 +621,6 @@ class MinHeap<T> {
   constructor(private readonly key: (item: T) => number) {}
   get size() {
     return this.items.length;
-  }
-  peek(): T | undefined {
-    return this.items[0];
   }
   push(item: T) {
     this.items.push(item);
@@ -1693,9 +1445,10 @@ export function solveBranchAndPrice(
     return bestPlan ? { _tag: 'Plan', plan: { ...bestPlan, status: 'feasible' } } : { _tag: 'NoPlan' };
   }
 
-  const exactCents = checkAllExactCents(prepared);
-  const optTol = exactCents ? 0.005 : 1e-5;
   const compiled = prepared.sellers.map((ps, idx) => compileSeller(idx, ps.seller, ps.groups, need));
+  const exactCents = compiled.every((cs) => cs.exactCents);
+  // A strictly better integer-cent plan must improve by at least a full cent.
+  const optTol = exactCents ? 0.01 - 1e-6 : 1e-5;
   const S = compiled.length;
   const sellerIdxById = new Map(compiled.map((cs) => [cs.seller.sellerId, cs.idx]));
   const reqIdxById = new Map(requirements.map((r, k) => [r.id, k]));
@@ -1707,6 +1460,7 @@ export function solveBranchAndPrice(
   }
   const rarestReqOrder = Array.from({ length: R }, (_, r) => r).sort((a, b) => byReq[a]!.length - byReq[b]!.length);
 
+  const thresholdDP = new ThresholdDP();
   const priceSeller = (
     cs: CompiledSeller,
     pi: Float64Array,
@@ -1714,7 +1468,8 @@ export function solveBranchAndPrice(
     threshFix: 0 | 1 | undefined,
     sellerUnitBounds: Map<number, readonly [number, number]> | null,
     needOrder: boolean,
-  ): PricingOrder | null => {
+    deferKnapsack = false,
+  ): PricingOrder | null | undefined => {
     const { seller, groups } = cs;
     const isThresh = seller.shipping._tag === 'Threshold';
     const under = isThresh ? seller.shipping.under : seller.shipping.price;
@@ -1725,11 +1480,13 @@ export function solveBranchAndPrice(
     // Instant unconstrained lower bound filter when no branching constraints apply to this seller.
     if (!sellerUnitBounds && threshFix === undefined) {
       let sumNeg = 0;
+      let maxValue = 0;
       let bestSingle = Infinity;
       let any = false;
       for (let g = 0; g < groups.length; g++) {
         const grp = groups[g]!;
         const pr = pi[grp.reqIdx]!;
+        if (pr > 0) maxValue += pr * grp.cheapPrices.length;
         for (let c = 0; c < grp.cheapPrices.length; c++) {
           const diff = grp.cheapPrices[c]! - pr;
           if (diff < 0) {
@@ -1741,7 +1498,10 @@ export function solveBranchAndPrice(
           }
         }
       }
-      if (over + (any ? sumNeg : bestSingle) >= cutoff) return null;
+      const cheapest = any ? sumNeg : bestSingle;
+      if (over + cheapest >= cutoff) return null;
+      // Even giving every available unit its full dual credit, free shipping costs at least T.
+      if (isThresh && under + cheapest >= cutoff && seller.shipping.threshold + over - maxValue >= cutoff + EPS) return null;
     }
 
     let minUs: Int32Array | null = null;
@@ -1813,7 +1573,7 @@ export function solveBranchAndPrice(
 
       const buildUnderResult = (lb: number, overThreshold: boolean, forceShip?: number): PricingOrder => {
         if (!needOrder) {
-          return { lb, cost: Infinity, units: new Int32Array(0), overThreshold, bucketTakes: null };
+          return { lb, cost: Infinity, units: NO_UNITS, overThreshold, bucketTakes: null };
         }
         const rawSub = cs.exactCents ? underSubCents / 100 : underSubFloat;
         const ship = forceShip ?? (overThreshold ? over : under);
@@ -1835,7 +1595,7 @@ export function solveBranchAndPrice(
     const fallbackUnder = (): PricingOrder | null => {
       if (threshFix === 1 || underDiff >= cutoff) return null;
       if (!needOrder) {
-        return { lb: underDiff, cost: Infinity, units: new Int32Array(0), overThreshold: false, bucketTakes: null };
+        return { lb: underDiff, cost: Infinity, units: NO_UNITS, overThreshold: false, bucketTakes: null };
       }
       const rawSub = cs.exactCents ? underSubCents / 100 : underSubFloat;
       return { lb: underDiff, cost: rawSub + under, units: underUnits!, overThreshold: false, bucketTakes: null };
@@ -1844,14 +1604,17 @@ export function solveBranchAndPrice(
     if (!canReachT) return fallbackUnder();
 
     const bound = Math.min(cutoff, underDiff);
-    // Bound-aware O(k log k) fractional-knapsack lower bound skips DP/MIP on >98% of threshold sellers (constrained or not).
-    if (fastOverThresholdLB(cs, pi, minUs, maxUs) >= bound - 1e-9) {
-      return fallbackUnder();
-    }
+    // A fractional knapsack can rule out a seller without running the discrete pricer.
+    const relaxed = fastOverThresholdLB(cs, pi, minUs, maxUs);
+    if (!relaxed || relaxed.lb >= bound - 1e-9) return fallbackUnder();
+
+    // A batch of improving columns suffices to re-optimize the master. Save
+    // unresolved knapsacks for the exact pass if cheap pricing doesn't fill it.
+    if (deferKnapsack) return undefined;
 
     if (!cs.useMipPricer) {
-      const costLimit = Number.isFinite(bound) ? bound - over + 1e-9 : Infinity;
-      const dpRes = priceOverThresholdParetoDP(cs, pi, minUs, maxUs, TCents, over, costLimit, needOrder);
+      const costLimit = Math.min(bound, relaxed.ceiling) - over + 1e-8;
+      const dpRes = thresholdDP.price(cs, pi, minUs, maxUs, TCents, over, costLimit, relaxed.slope, needOrder);
       if (dpRes === 'none') return fallbackUnder();
       if (dpRes !== 'overflow') {
         if (dpRes.lb < underDiff) return dpRes.lb < cutoff ? dpRes : null;
@@ -1864,12 +1627,86 @@ export function solveBranchAndPrice(
     return fallbackUnder();
   };
 
-  // Persistent Master LP in HiGHS (stays continuous forever so dual-simplex basis stays hot).
+  const materializeOrder = (
+    cs: CompiledSeller,
+    units: Int32Array,
+    bucketTakes: SellerBucketTakes | null,
+    overThreshold: boolean,
+  ): PlanOrder => {
+    const items: PlanItem[] = [];
+    let rawSub = 0;
+    for (let g = 0; g < cs.groups.length; g++) {
+      const u = units[g]!;
+      if (u <= 0) continue;
+      const grp = cs.groups[g]!;
+      const reqId = requirements[grp.reqIdx]!.id;
+      const takes = bucketTakes?.[g];
+      if (takes?.length) rawSub += materializeBuckets(grp, reqId, takes, items);
+      else rawSub += materializeCheapest(grp, reqId, u, items);
+    }
+    const sh = cs.seller.shipping;
+    return buildPlanOrder(cs.seller, items, rawSub, sh._tag === 'Threshold' ? (overThreshold ? sh.over : sh.under) : sh.price);
+  };
+
+  // With one package, all surviving shops tie for maximum coverage.
+  // Fix those quantities; only the choice of printings to hit T remains.
+  if (exactCents && (maxPackages === 1 || S === 1)) {
+    const pi = new Float64Array(R);
+    let cutoff = bestObj;
+    let winner: { cs: CompiledSeller; order: PricingOrder } | undefined;
+    let complete = true;
+    for (const cs of compiled) {
+      if (remainingSec() <= 0) {
+        complete = false;
+        break;
+      }
+      const bounds = new Map<number, readonly [number, number]>();
+      for (let g = 0; g < cs.groups.length; g++) {
+        const cap = cs.groups[g]!.cheapPrices.length;
+        bounds.set(g, [cap, cap]);
+      }
+      const order = priceSeller(cs, pi, cutoff, undefined, bounds, true);
+      if (order) {
+        winner = { cs, order };
+        cutoff = order.cost;
+      }
+    }
+    if (winner || (!bestPlan && complete)) {
+      const orders: PlanOrder[] = [];
+      const left = [...need];
+      if (winner) {
+        const { cs, order } = winner;
+        orders.push(materializeOrder(cs, order.units, order.bucketTakes, order.overThreshold));
+        for (let g = 0; g < cs.groups.length; g++) {
+          const r = cs.groups[g]!.reqIdx;
+          left[r] = left[r]! - order.units[g]!;
+        }
+      }
+      const missing = [...fixedShortfall];
+      for (let r = 0; r < R; r++) {
+        if (left[r]) missing.push({ requirementId: requirements[r]!.id, missing: left[r]! });
+      }
+      const plan = assemblePlan(orders, missing, 'feasible');
+      if (planObjective(plan) < bestObj) {
+        bestPlan = plan;
+        callbacks.onIncumbent(plan);
+      }
+    }
+    if (!bestPlan) return { _tag: 'NoPlan' };
+    const total = planObjective(bestPlan) < penalty ? bestPlan.total : null;
+    callbacks.onProgress(elapsedSec(), total, complete ? total : null);
+    return { _tag: 'Plan', plan: { ...bestPlan, status: complete ? 'optimal' : 'feasible' } };
+  }
+
+  // Adding a new order at zero keeps the existing solution feasible.
+  // Start with primal simplex (4) so only reduced costs need repairing.
   const INF = highs.infinity;
-  const { modelStatus } = highs.constants;
+  const { modelStatus, solutionStatus } = highs.constants;
   const master: Model = highs.createModel();
   try {
-    master.options.set({ output_flag: false, presolve: 'off', time_limit: Math.max(60, timeLimitSec + 10) });
+    master.options.set({ output_flag: false, presolve: 'off', simplex_strategy: 4, dual_feasibility_tolerance: 1e-9 });
+    // The native default is unlimited; the JS option setter rejects Infinity.
+    if (timeLimitSec !== Infinity) master.options.set('time_limit', Math.max(60, timeLimitSec + 10));
 
     const totalNeed = need.reduce((s, q) => s + q, 0);
     const initMaxPkgs = Math.min(totalNeed, maxPackages ?? totalNeed);
@@ -1882,7 +1719,23 @@ export function solveBranchAndPrice(
     master.addRow(0, initMaxPkgs, { indices: [], values: [] });
 
     // Columns 0..R-1: shortfall `m_r`; Column R: `pkgRow` lower-bound artificial slack.
-    for (let r = 0; r < R; r++) master.addCol(penalty, 0, need[r]!, { indices: [r], values: [1] });
+    // Keep initial demand duals near market prices instead of the four-digit
+    // shortfall penalty. Restore the real objective before accepting any shortage.
+    let stabilizing = (prepared.seed !== undefined || S > R * 2) && R > 1;
+    let itemFloor = 0;
+    for (let r = 0; r < R; r++) {
+      let min = Infinity;
+      for (const { s, g } of byReq[r]!) min = Math.min(min, compiled[s]!.groups[g]!.cheapPrices[0]!);
+      itemFloor += Math.min(min, penalty) * need[r]!;
+      const cap = prepared.seed ? prepared.seed.prices[r]! + 0.04 : min + 0.15 + min * 0.05;
+      const cost = stabilizing ? Math.min(penalty, cap) : penalty;
+      master.addCol(cost, 0, need[r]!, { indices: [r], values: [1] });
+    }
+    const restorePenalties = () => {
+      if (!stabilizing) return;
+      for (let r = 0; r < R; r++) master.changeColCost(r, penalty);
+      stabilizing = false;
+    };
     const pkgArtCol = R;
     master.addCol(forcedArtCost, 0, INF, { indices: [pkgRow], values: [1] });
     let nextMasterCol = R + 1;
@@ -1894,25 +1747,8 @@ export function solveBranchAndPrice(
     const colSeen = new Set<string>();
 
     // Lazy PlanOrder materializer: only builds PlanItem[] for columns selected in an integer solution.
-    const getColOrder = (col: DWColumn): PlanOrder => {
-      if (col.order !== null) return col.order;
-      const cs = compiled[col.sellerIdx]!;
-      const items: PlanItem[] = [];
-      let rawSub = 0;
-      for (let g = 0; g < cs.groups.length; g++) {
-        const u = col.groupUnits[g]!;
-        if (u <= 0) continue;
-        const grp = cs.groups[g]!;
-        const reqId = requirements[grp.reqIdx]!.id;
-        const takes = col.bucketTakes ? col.bucketTakes[g] : null;
-        if (takes && takes.length > 0) rawSub += materializeBuckets(grp, reqId, takes, items);
-        else rawSub += materializeCheapest(grp, reqId, u, items);
-      }
-      const sh = cs.seller.shipping;
-      const forceShip = sh._tag === 'Threshold' ? (col.overThreshold ? sh.over : sh.under) : sh.price;
-      col.order = buildPlanOrder(cs.seller, items, rawSub, forceShip);
-      return col.order;
-    };
+    const getColOrder = (col: DWColumn): PlanOrder =>
+      (col.order ??= materializeOrder(compiled[col.sellerIdx]!, col.groupUnits, col.bucketTakes, col.overThreshold));
 
     // Track current master column and row bounds so B&B nodes only push diffs.
     const curLower: number[] = Array.from({ length: nextMasterCol }, () => 0);
@@ -1996,7 +1832,9 @@ export function solveBranchAndPrice(
       const numRows = sellerRowBase + sellerMasterRow.size;
       const costArr = new Float64Array(nBatch);
       const lowerArr = new Float64Array(nBatch);
-      const upperArr = new Float64Array(nBatch).fill(1);
+      // The seller row already caps each order at one. A redundant column
+      // upper bound can give an existing order negative reduced cost.
+      const upperArr = new Float64Array(nBatch).fill(INF);
       const starts = new Int32Array(nBatch + 1);
       const indices = new Int32Array(totalNnz);
       const values = new Float64Array(totalNnz);
@@ -2032,7 +1870,7 @@ export function solveBranchAndPrice(
         const p = toAdd[i]!;
         const colIdx = nextMasterCol++;
         curLower.push(0);
-        curUpper.push(1);
+        curUpper.push(INF);
         const col: DWColumn = {
           colIdx,
           sellerIdx: p.s,
@@ -2081,7 +1919,7 @@ export function solveBranchAndPrice(
     // Progress reporting helpers.
     const dollars = (v: number) => (Number.isFinite(v) && v < penalty ? v : null);
     let lastReportSec = -Infinity;
-    let globalFloor = -Infinity;
+    let globalFloor = exactCents ? money(itemFloor) : -Infinity;
     const emitProgress = (force = false) => {
       const nowSec = elapsedSec();
       if (!force && nowSec - lastReportSec < REPORT_INTERVAL_SEC) return;
@@ -2126,9 +1964,51 @@ export function solveBranchAndPrice(
       seedSellerOrders(startSeeds);
     }
 
-    // Seed an instant 2ms greedy plan so Master LP starts feasible and UI gets an immediate incumbent.
+    // Try increasingly large subsets of the seed or fractional solution.
+    // Discount copies by the marginal cost of reaching free shipping, then
+    // repair each trial using actual (not discounted) order costs.
+    const roundSellers = (ranked: readonly number[], pi?: Float64Array) => {
+      const offers: { s: number; g: number; price: number }[][] = need.map(() => []);
+      const rounded = new Map<number, Int32Array>();
+      for (let i = 0; i < Math.min(ranked.length, initMaxPkgs); i++) {
+        const s = ranked[i]!;
+        const cs = compiled[s]!;
+        const slope = pi ? fastOverThresholdLB(cs, pi, null, null)?.slope ?? 0 : 0;
+        for (let g = 0; g < cs.groups.length; g++) {
+          const grp = cs.groups[g]!;
+          const rows = offers[grp.reqIdx]!;
+          for (const p of grp.cheapPrices) rows.push({ s, g, price: (1 - slope) * p });
+          rows.sort((a, b) => a.price - b.price);
+          if (rows.length > need[grp.reqIdx]!) rows.length = need[grp.reqIdx]!;
+        }
+        if (offers.some((rows, r) => rows.length < need[r]!)) continue;
+        rounded.clear();
+        for (const rows of offers) {
+          for (const row of rows) {
+            let gu = rounded.get(row.s);
+            if (!gu) rounded.set(row.s, (gu = new Int32Array(compiled[row.s]!.groups.length)));
+            gu[row.g] = gu[row.g]! + 1;
+          }
+        }
+        localSearchAssign(rounded, compiled, R, 4);
+        const mat = materializeAssign(rounded, compiled, requirements, fixedShortfall);
+        if (updateIncumbent(mat.plan, mat.plan.total)) seedSellerOrders(mat.sellerOrders);
+        if (globalFloor >= bestObj - optTol || remainingSec() <= 0) break;
+      }
+    };
+    if (prepared.seed) {
+      const seeds: number[] = [];
+      for (const sid of prepared.seed.sellers) {
+        const s = sellerIdxById.get(sid);
+        if (s !== undefined) seeds.push(s);
+      }
+      roundSellers(seeds);
+    }
+
+    // Seed a greedy plan so the master starts feasible.
     const g0Assign = fastGreedyAssign(compiled, byReq, rarestReqOrder, need, maxPackages, new Set(), 0);
     if (g0Assign) {
+      localSearchAssign(g0Assign, compiled, R);
       const g0 = materializeAssign(g0Assign, compiled, requirements, fixedShortfall);
       updateIncumbent(g0.plan, g0.plan.total);
       seedSellerOrders(g0.sellerOrders);
@@ -2137,6 +2017,49 @@ export function solveBranchAndPrice(
     let activeSellers = Array.from({ length: S }, (_, s) => s);
     let activeSellerSet: Set<number> | null = null;
     const getActiveSellerSet = (): ReadonlySet<number> | null => activeSellerSet;
+
+    const tryResidual = (pi: Float64Array, mu: number, deltas: Float64Array, millis: number, usage?: ReadonlyMap<number, number>) => {
+      if (!exactCents || !bestPlan || bestObj >= penalty || remainingSec() < 0.01) return false;
+      const deadline = performance.now() + Math.min(millis, remainingSec() * (usage ? 500 : 250));
+      const exhausted = searchResidual(
+        highs, prepared, activeSellers, deltas, pi, mu, initMaxPkgs,
+        (s) => fastOverThresholdLB(compiled[s]!, pi, null, null),
+        bestObj, deadline, (plan) => updateIncumbent(plan, plan.total), usage,
+      );
+      if (!exhausted) return false;
+      globalFloor = bestObj;
+      emitProgress(true);
+      return true;
+    };
+
+    // A tight screening bound can leave just a handful of sellers. The
+    // certificate works for arbitrary dual prices, even before the first LP.
+    if (prepared.seed && exactCents && bestPlan && bestObj < penalty && remainingSec() > 0) {
+      const pi = new Float64Array(prepared.seed.prices);
+      const deltas = new Float64Array(S);
+      let lower = 0;
+      for (let r = 0; r < R; r++) lower += pi[r]! * need[r]!;
+      // Only negative costs matter to the global bound. Also price orders
+      // within two cents to rank near-ties for the rounding pass.
+      const cutoff = 0.02;
+      const ranked: number[] = [];
+      for (const cs of compiled) {
+        if ((cs.idx & 15) === 0 && remainingSec() <= 0) {
+          return { _tag: 'Plan', plan: { ...bestPlan, status: 'feasible' } };
+        }
+        const delta = priceSeller(cs, pi, cutoff, undefined, null, false)?.lb ?? cutoff;
+        deltas[cs.idx] = delta;
+        lower += Math.min(0, delta);
+        if (delta < cutoff) ranked.push(cs.idx);
+      }
+      globalFloor = Math.max(globalFloor, lower);
+      ranked.sort((a, b) => deltas[a]! - deltas[b]!);
+      roundSellers(ranked.slice(0, 12), pi);
+      emitProgress(true);
+      if (globalFloor >= bestObj - optTol || tryResidual(pi, 0, deltas, 350)) {
+        return { _tag: 'Plan', plan: { ...bestPlan, status: 'optimal' } };
+      }
+    }
 
     // Incremental branch bound application: O(changed sellers + changed rows) instead of scanning all dwCols.
     const applyBranchBounds = (bc: BranchConstraints) => {
@@ -2197,7 +2120,7 @@ export function solveBranchAndPrice(
         const sCols = colsBySeller[s]!;
         for (let k = 0; k < sCols.length; k++) {
           const col = sCols[k]!;
-          setColBound(col.colIdx, 0, colCompatible(col, bc) ? 1 : 0);
+          setColBound(col.colIdx, 0, colCompatible(col, bc) ? INF : 0);
         }
       }
 
@@ -2221,24 +2144,32 @@ export function solveBranchAndPrice(
     const solveNodeLP = (bc: BranchConstraints, isRoot = false) => {
       applyBranchBounds(bc);
       const pi = new Float64Array(R);
-      let bestLagLB = -Infinity;
+      let bestLagLB = globalFloor;
       let muPkg = 0;
       let converged = false;
       let lastSol: Solution | null = null;
-      let lastLpObj = Infinity;
 
-      const maxIter = isRoot ? Math.max(400, R * 20) : 200;
-      const maxAdd = isRoot ? Math.max(40, Math.min(160, R * 2)) : 40;
+      const maxAdd = isRoot ? Math.max(16, Math.min(80, Math.ceil(R / 2))) : 40;
+      // Re-price sellers that have already contributed useful orders between
+      // full sweeps. Only full sweeps may certify a bound or convergence.
+      const focus = new Set<number>();
+      let passes = 0;
 
-      for (let iter = 0; iter < maxIter; iter++) {
-        if (remainingSec() <= 0) break;
-        master.run();
-        if (master.getModelStatus() !== modelStatus.optimal) {
-          return { feasible: false, converged: false, lb: Infinity, lpObj: Infinity, colValue: new Float64Array(0), pi, muPkg: 0 };
+      while (remainingSec() > 0) {
+        let status = master.run().modelStatus;
+        if (status === modelStatus.unknown && master.info.get('dual_solution_status') === solutionStatus.infeasible) {
+          // Repeated changes to branch bounds can leave the warm simplex
+          // basis numerically dual-infeasible. Rebuild it on the same LP;
+          // never price columns or prune a node using uncertified duals.
+          master.clearSolver();
+          status = master.run().modelStatus;
         }
+        if (status === modelStatus.infeasible) {
+          return { feasible: false, converged: true, lb: Infinity, colValue: new Float64Array(0), pi, muPkg: 0 };
+        }
+        if (status !== modelStatus.optimal) throw new Error(`Master LP failed with status ${status}`);
         const sol = master.getSolution();
         lastSol = sol;
-        lastLpObj = master.getObjectiveValue();
         const rowDual = sol.rowDual;
         for (let r = 0; r < R; r++) pi[r] = rowDual[r]!;
         muPkg = rowDual[pkgRow]!;
@@ -2255,47 +2186,55 @@ export function solveBranchAndPrice(
         }
 
         const candidates: Array<{ s: number; res: PricingOrder; redCost: number }> = [];
-        let infeasibleForced = false;
-
-        for (let idx = 0; idx < activeSellers.length; idx++) {
-          const s = activeSellers[idx]!;
+        const deferred: number[] = [];
+        const price = (s: number, defer: boolean) => {
           const fix = bc.sellerFix.get(s);
-          if (fix === -1) continue;
+          if (fix === -1) return;
           const sRow = sellerMasterRow.get(s);
           const sigma = sRow !== undefined ? rowDual[sRow]! : 0;
           const tf = bc.threshFix.get(s);
           const ub = bc.unitBoundsBySeller.get(s) ?? null;
-          const cutoff = fix === 1 ? INF : Math.max(muPkg, muPkg + sigma) + 1e-4;
-          const res = priceSeller(compiled[s]!, pi, cutoff, tf, ub, true);
-          if (!res) {
-            if (fix === 1) {
-              infeasibleForced = true;
-              break;
-            }
-            continue;
+          const cutoff = muPkg + sigma - 1e-8;
+          const res = priceSeller(compiled[s]!, pi, cutoff, tf, ub, true, defer);
+          if (res === undefined) {
+            deferred.push(s);
+            return;
           }
-          const adjLB = res.lb - muPkg;
-          if (fix === 1) lagL += adjLB;
-          else if (adjLB < 0) lagL += adjLB;
+          // A filtered seller has no order cheaper than the pricing cutoff.
+          const adjLB = (res ? res.lb : cutoff) - muPkg;
+          lagL += fix === 1 ? adjLB : Math.min(0, adjLB);
+          if (res) candidates.push({ s, res, redCost: adjLB - sigma });
+        };
 
-          const redCost = res.lb - muPkg - sigma;
-          if (redCost < -1e-5) candidates.push({ s, res, redCost });
+        const partial = isRoot && passes > 0 && passes < 16 && focus.size * 2 < activeSellers.length;
+        for (const s of partial ? focus : activeSellers) price(s, true);
+        passes = partial ? passes + 1 : 1;
+        let priced = 0;
+        while (priced < deferred.length && candidates.length < maxAdd) {
+          if ((priced & 15) === 0 && remainingSec() <= 0) break;
+          price(deferred[priced++]!, false);
         }
-
-        if (infeasibleForced) {
-          return { feasible: false, converged: true, lb: Infinity, lpObj: Infinity, colValue: new Float64Array(0), pi, muPkg };
-        }
-        if (lagL > bestLagLB) bestLagLB = lagL;
+        // Never certify a bound from a partial sweep.
+        if (!partial && priced === deferred.length && lagL > bestLagLB) bestLagLB = lagL;
 
         if (isRoot && bestLagLB > globalFloor) globalFloor = bestLagLB;
         emitProgress();
 
         // Exact Lagrangian CG early-exit: node (or root) is already proven >= bestObj - optTol.
         if (bestPlan !== null && bestLagLB >= bestObj - optTol) {
-          return { feasible: true, converged: false, lb: bestLagLB, lpObj: bestLagLB, colValue: sol.colValue, pi, muPkg };
+          return { feasible: true, converged: false, lb: bestLagLB, colValue: sol.colValue, pi, muPkg };
         }
 
         if (candidates.length === 0) {
+          if (priced !== deferred.length) break;
+          if (partial) {
+            passes = 0;
+            continue;
+          }
+          if (stabilizing) {
+            restorePenalties();
+            if (sol.colValue.subarray(0, R).some((v) => v > 1e-6)) continue;
+          }
           converged = true;
           break;
         }
@@ -2309,34 +2248,40 @@ export function solveBranchAndPrice(
           bucketTakes: c.res.bucketTakes,
           order: null,
         }));
+        if (isRoot) for (const c of batch) focus.add(c.s);
         const added = addColumnsBatch(batch);
         if (added === 0) {
-          converged = true;
+          if (partial) {
+            passes = 0;
+            continue;
+          }
           break;
         }
       }
 
-      if (!lastSol) {
-        return { feasible: false, converged: false, lb: bestLagLB, lpObj: Infinity, colValue: new Float64Array(0), pi, muPkg };
+      if (!lastSol || !converged) {
+        // A timeout or stalled pricing pass cannot prove infeasibility.
+        return { feasible: false, converged: false, lb: bestLagLB, colValue: new Float64Array(0), pi, muPkg };
       }
       const colVal = lastSol.colValue;
       if (colVal[pkgArtCol]! > 1e-5) {
-        return { feasible: false, converged, lb: Infinity, lpObj: Infinity, colValue: colVal, pi, muPkg };
+        return { feasible: false, converged, lb: Infinity, colValue: colVal, pi, muPkg };
       }
       for (const artCol of sellerArtCol.values()) {
         if (artCol < colVal.length && colVal[artCol]! > 1e-5) {
-          return { feasible: false, converged, lb: Infinity, lpObj: Infinity, colValue: colVal, pi, muPkg };
+          return { feasible: false, converged, lb: Infinity, colValue: colVal, pi, muPkg };
         }
       }
       if (!allowShortfall) {
         for (let r = 0; r < R; r++) {
           if (colVal[r]! > 1e-5) {
-            return { feasible: false, converged, lb: Infinity, lpObj: Infinity, colValue: colVal, pi, muPkg };
+            return { feasible: false, converged, lb: Infinity, colValue: colVal, pi, muPkg };
           }
         }
       }
-      const lb = converged ? Math.max(bestLagLB, lastLpObj - 1e-6) : bestLagLB;
-      return { feasible: true, converged, lb, lpObj: lastLpObj, colValue: colVal, pi, muPkg };
+      // Use the priced dual bound, not the restricted LP objective. Even
+      // tiny pricing tolerances can accumulate across thousands of shops.
+      return { feasible: true, converged, lb: bestLagLB, colValue: colVal, pi, muPkg };
     };
 
     // Step 1: Solve Root Dantzig-Wolfe LP.
@@ -2349,6 +2294,7 @@ export function solveBranchAndPrice(
       mBounds: new Map(),
     };
     const root = solveNodeLP(emptyBC, true);
+    restorePenalties();
     if (root.feasible) {
       globalFloor = Math.max(globalFloor, root.lb);
       emitProgress(true);
@@ -2361,16 +2307,35 @@ export function solveBranchAndPrice(
       return bestPlan ? { _tag: 'Plan', plan: { ...bestPlan, status: 'feasible' } } : { _tag: 'NoPlan' };
     }
     if (!root.feasible) {
-      return bestPlan ? { _tag: 'Plan', plan: { ...bestPlan, status: 'optimal' } } : { _tag: 'NoPlan' };
+      return bestPlan ? { _tag: 'Plan', plan: { ...bestPlan, status: root.converged ? 'optimal' : 'feasible' } } : { _tag: 'NoPlan' };
+    }
+
+    // An integral root already is the plan. Don't solve a second MIP merely
+    // to rediscover the orders the LP just selected.
+    if (root.converged && root.colValue.every((v) => Math.abs(v - Math.round(v)) < 1e-6)) {
+      const orders: PlanOrder[] = [];
+      for (const col of dwCols) if (root.colValue[col.colIdx]! > 0.5) orders.push(getColOrder(col));
+      const shortage = [...fixedShortfall];
+      for (let r = 0; r < R; r++) {
+        const missing = Math.round(root.colValue[r]!);
+        if (missing > 0) shortage.push({ requirementId: requirements[r]!.id, missing });
+      }
+      const plan = assemblePlan(orders, shortage, 'feasible');
+      updateIncumbent(plan, planObjective(plan));
+      if (bestPlan && root.lb >= bestObj - optTol) return { _tag: 'Plan', plan: { ...bestPlan, status: 'optimal' } };
     }
 
     // Step 2: 4 fast LP-guided greedy restarts + local search + standalone root RMP MIP.
-    const rootUsedSellers = new Set<number>();
+    const usage = new Map<number, number>();
     for (let k = 0; k < dwCols.length; k++) {
       const col = dwCols[k]!;
       const v = col.colIdx < root.colValue.length ? root.colValue[col.colIdx]! : 0;
-      if (v > 1e-5) rootUsedSellers.add(col.sellerIdx);
+      if (v > 1e-5) usage.set(col.sellerIdx, (usage.get(col.sellerIdx) ?? 0) + v);
     }
+    const ranked = [...usage.keys()].sort((a, b) => usage.get(b)! - usage.get(a)!);
+    const rootUsedSellers = new Set(ranked);
+
+    roundSellers(ranked, root.pi);
 
     const piDescReqOrder = Array.from({ length: R }, (_, r) => r).sort((a, b) => root.pi[b]! - root.pi[a]!);
     const greedyConfigs: ReadonlyArray<readonly [readonly number[], number]> = [
@@ -2408,25 +2373,6 @@ export function solveBranchAndPrice(
       return { _tag: 'Plan', plan: { ...bestPlan, status: 'optimal' } };
     }
 
-    const rmp0 = solveRmpMip(
-      highs,
-      dwCols,
-      getColOrder,
-      requirements,
-      need,
-      fixedShortfall,
-      allowShortfall,
-      initMaxPkgs,
-      penalty,
-      optTol,
-      Math.min(R <= 15 ? 0.05 : 0.25, remainingSec() * 0.15),
-    );
-    if (rmp0) updateIncumbent(rmp0.plan, rmp0.obj);
-
-    if (bestPlan && root.lb >= bestObj - optTol) {
-      return { _tag: 'Plan', plan: { ...bestPlan, status: 'optimal' } };
-    }
-
     // Step 3: Exact Lagrangian seller pruning using root duals.
     const rootDeltas = new Float64Array(S).fill(Infinity);
     const cmpRootDelta = (a: number, b: number) => {
@@ -2437,22 +2383,47 @@ export function solveBranchAndPrice(
     };
     const pruneActive = () => {
       if (!root.converged || !Number.isFinite(bestObj)) return;
-      const gap = bestObj - root.lb;
+      const gap = bestObj - root.lb + Math.max(1e-4, S * 1e-8 + EPS);
       const nextActive: number[] = [];
       for (let idx = 0; idx < activeSellers.length; idx++) {
         const s = activeSellers[idx]!;
         let d = rootDeltas[s]!;
         if (d === Infinity) {
-          const res = priceSeller(compiled[s]!, root.pi, gap + root.muPkg + 1e-4, undefined, null, false);
+          const res = priceSeller(compiled[s]!, root.pi, gap + root.muPkg, undefined, null, false);
           d = res ? res.lb - root.muPkg : Infinity;
           if (d < Infinity) rootDeltas[s] = d;
         }
-        if (d <= gap + 1e-4) nextActive.push(s);
+        if (d <= gap) nextActive.push(s);
       }
       activeSellers = nextActive;
       activeSellerSet = new Set(nextActive);
     };
     pruneActive();
+
+    const beforeResidual = bestObj;
+    if (root.converged && tryResidual(root.pi, root.muPkg, rootDeltas, 3000, usage) && bestPlan) {
+      return { _tag: 'Plan', plan: { ...bestPlan, status: 'optimal' } };
+    }
+    if (bestObj < beforeResidual) pruneActive();
+
+    const rmp0 = solveRmpMip(
+      highs,
+      dwCols.filter((col) => !activeSellerSet || activeSellerSet.has(col.sellerIdx)),
+      getColOrder,
+      requirements,
+      need,
+      fixedShortfall,
+      allowShortfall,
+      initMaxPkgs,
+      penalty,
+      optTol,
+      Math.min(R <= 15 ? 0.05 : 0.25, remainingSec() * 0.15),
+    );
+    if (rmp0 && updateIncumbent(rmp0.plan, rmp0.obj)) pruneActive();
+
+    if (bestPlan && root.lb >= bestObj - optTol) {
+      return { _tag: 'Plan', plan: { ...bestPlan, status: 'optimal' } };
+    }
 
     // Helper: reconstruct an assign map from a full-coverage Plan (for local-search / swap polish).
     const planToAssign = (plan: Plan): Map<number, Int32Array> | null => {
@@ -2672,7 +2643,8 @@ export function solveBranchAndPrice(
       return { _tag: 'Plan', plan: { ...bestPlan, status: 'optimal' } };
     }
 
-    // Step 4: Best-First Branch-and-Price!
+    // Branch bounds can invalidate the primal solution. Switch to dual simplex.
+    master.options.set('simplex_strategy', 1);
     interface Node {
       readonly bc: BranchConstraints;
       readonly parentLB: number;
@@ -2702,7 +2674,12 @@ export function solveBranchAndPrice(
         timedOut = true;
         break;
       }
-      if (!res.feasible || res.lb >= bestObj - optTol) continue;
+      if (res.lb >= bestObj - optTol) continue;
+      if (!res.converged) {
+        timedOut = true;
+        break;
+      }
+      if (!res.feasible) continue;
 
       // Periodically re-solve the tiny standalone RMP MIP (filtered to activeSellers) to tighten UB & prune sellers early.
       if (nodesProcessed % 60 === 0 && bestObj - globalFloor > 0.05 && remainingSec() > 0.3) {

@@ -251,8 +251,11 @@ export const fetchListings = Effect.fn('fetchListings')(function* (
   yield* report({ _tag: 'Progress', phase: 'listings', done, total });
   const perProduct = yield* Effect.forEach(ids, (id) => readSlice(id, { lo: null, hi: null }), { concurrency: 'unbounded' });
   // A listing whose price changes between two slices' reads can land in both; keep it once.
-  const unique = new Map(perProduct.flat().map((raw) => [raw.listingId, raw]));
-  return [...unique.values()].map(toListing) satisfies Listing[];
+  const unique = new Map<number, typeof RawListing.Type>();
+  for (const rows of perProduct) {
+    for (const raw of rows) unique.set(raw.listingId, raw);
+  }
+  return Array.from(unique.values(), toListing) satisfies Listing[];
 });
 
 export const fetchSellers = Effect.fn('fetchSellers')(function* (sellerIds: readonly SellerId[], report: Report) {

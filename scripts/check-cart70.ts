@@ -18,8 +18,8 @@ import {
   Sku,
   packageOf,
 } from '../src/core/domain';
-import { evaluateCart, prepareModel } from '../src/solver/model';
-import { solveWith } from '../src/solver/solve';
+import { EMPTY_PLAN, evaluateCart, prepareModel } from '../src/solver/model';
+import { solvePrepared } from '../src/solver/solve';
 
 type CompactListing = readonly [
   listingId: number,
@@ -84,17 +84,17 @@ const program = Effect.gen(function* () {
   const highs = yield* Effect.promise(() => highsLoader());
   const started = performance.now();
   let lastLogSec = -1;
-  const plan = yield* solveWith(highs, input, (ev) => {
+  const plan = prepared ? yield* solvePrepared(highs, prepared, timeLimitSec, (ev) => {
     if (ev._tag === 'Solving' && (ev.elapsedSec - lastLogSec >= 1 || ev.elapsedSec === 0)) {
       lastLogSec = ev.elapsedSec;
       const gap = ev.best !== null && ev.floor !== null ? `$${(ev.best - ev.floor).toFixed(2)}` : '?';
       console.log(`  [${ev.elapsedSec.toFixed(2)}s] best=${ev.best?.toFixed(2) ?? '-'} floor=${ev.floor?.toFixed(2) ?? '-'} gap=${gap}`);
     }
-  });
-  const ms = Math.round(performance.now() - started);
+  }) : EMPTY_PLAN;
+  const searchMs = Math.round(performance.now() - started);
   yield* Console.log(
     `${plan.status} total=$${plan.total.toFixed(2)} (items=$${plan.itemTotal.toFixed(2)} + ship=$${plan.shippingTotal.toFixed(2)}) ` +
-      `packages=${plan.orders.length} shortfall=${plan.shortfall.length} ${ms}ms`,
+      `packages=${plan.orders.length} shortfall=${plan.shortfall.length} search=${searchMs}ms total=${prepMs + searchMs}ms`,
   );
 
   if (showPlans) {
