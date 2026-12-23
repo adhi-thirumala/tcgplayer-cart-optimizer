@@ -6,7 +6,9 @@
 //! coordinator fan out heuristic prefixes and quantum-bounded residual tree
 //! chunks across all workers via `postMessage`.
 use crate::{
-    allocate, dual, host, mip, model::*, now, packed, prepare,
+    allocate, dual, host, mip,
+    model::*,
+    now, packed, prepare,
     pricing::Pricer,
     residual::{self, PreparedTree, TreePrep},
     team::{self, Reader, Writer},
@@ -227,7 +229,17 @@ impl WorkerState {
                     let shape = state.best;
                     let mut rem = Vec::new();
                     let probe = (now() + 8.0).min(early_deadline);
-                    if residual::search_chunk(&market, &tree, &mut state, &[], &[], None, early_deadline, probe, &mut rem) {
+                    if residual::search_chunk(
+                        &market,
+                        &tree,
+                        &mut state,
+                        &[],
+                        &[],
+                        None,
+                        early_deadline,
+                        probe,
+                        &mut rem,
+                    ) {
                         if rem.is_empty() {
                             self.put_state(state);
                             self.clear();
@@ -238,7 +250,15 @@ impl WorkerState {
                         let best = self.put_state(state);
                         self.market = Some(market);
                         self.tree = Some(tree);
-                        self.write_residual_stage(true, best, early_deadline, true, &tree_words, &rem, &slopes);
+                        self.write_residual_stage(
+                            true,
+                            best,
+                            early_deadline,
+                            true,
+                            &tree_words,
+                            &rem,
+                            &slopes,
+                        );
                         self.session = Some(Session {
                             workers,
                             init,
@@ -295,9 +315,19 @@ impl WorkerState {
 
     /// Leader: run `dual::refine` (concurrently with followers running round 1).
     pub fn stage_refine(&mut self, deadline: f64) -> i32 {
-        let Some(m) = self.market.as_ref() else { return DONE_UNPROVEN };
-        let Some(sess) = self.session.as_mut() else { return DONE_UNPROVEN };
-        let (pi, usage, refined_est) = dual::refine(m, &sess.init, &sess.rank, &mut sess.pricer, budget(400., deadline));
+        let Some(m) = self.market.as_ref() else {
+            return DONE_UNPROVEN;
+        };
+        let Some(sess) = self.session.as_mut() else {
+            return DONE_UNPROVEN;
+        };
+        let (pi, usage, refined_est) = dual::refine(
+            m,
+            &sess.init,
+            &sess.rank,
+            &mut sess.pricer,
+            budget(400., deadline),
+        );
         sess.pi = pi;
         sess.usage = usage;
         sess.refined_est = refined_est;
@@ -307,7 +337,9 @@ impl WorkerState {
     /// Leader: run `p2` after `dual::refine` and round 1 settle; either emits
     /// `STAGE_ROUND` for parallel round 2 or advances directly to residual.
     pub fn stage_after_refine(&mut self, best: i32, deadline: f64) -> i32 {
-        let Some(sess) = self.session.as_mut() else { return DONE_UNPROVEN };
+        let Some(sess) = self.session.as_mut() else {
+            return DONE_UNPROVEN;
+        };
         sess.best = sess.best.min(best);
         let lower = sess.lower;
         let refined_est = sess.refined_est;
@@ -373,7 +405,9 @@ impl WorkerState {
     /// Leader: after round 2 settles, build the main residual tree and either
     /// emit `STAGE_RESIDUAL`, solve small trees solo, or run HiGHS MIP.
     pub fn stage_start_residual(&mut self, best: i32, deadline: f64) -> i32 {
-        let Some(sess) = self.session.as_mut() else { return DONE_UNPROVEN };
+        let Some(sess) = self.session.as_mut() else {
+            return DONE_UNPROVEN;
+        };
         sess.best = sess.best.min(best);
         let cur_best = sess.best;
         let floor = sess.floor;
@@ -391,7 +425,11 @@ impl WorkerState {
         let residual_deadline = budget(3000., deadline);
         let m = self.market.as_ref().unwrap();
         let sess = self.session.as_mut().unwrap();
-        let credits: &[i64] = if sess.use_init_credits { &sess.init } else { &sess.pi };
+        let credits: &[i64] = if sess.use_init_credits {
+            &sess.init
+        } else {
+            &sess.pi
+        };
         match residual::prepare_tree(m, credits, &sess.p, &sess.usage, false, state.best) {
             TreePrep::Done(true) if now() < residual_deadline => {
                 self.work = state.work;
@@ -399,15 +437,28 @@ impl WorkerState {
                 DONE_PROVEN
             }
             TreePrep::Ready(tree) if sess.workers > 1 && tree.is_shared() => {
-                let seeds: Vec<_> = tree.seeds(8 * sess.workers).into_iter().map(|path| (path, Vec::new())).collect();
+                let seeds: Vec<_> = tree
+                    .seeds(8 * sess.workers)
+                    .into_iter()
+                    .map(|path| (path, Vec::new()))
+                    .collect();
                 let slopes = tree.slopes(state.work.memory());
-                let tree_words = team::encode_tree(credits, &sess.p, &sess.usage, state.best, residual_deadline);
+                let tree_words =
+                    team::encode_tree(credits, &sess.p, &sess.usage, state.best, residual_deadline);
                 let include_market = !sess.market_sent;
                 sess.market_sent = true;
                 let best = state.best;
                 self.work = state.work;
                 self.tree = Some(tree);
-                self.write_residual_stage(false, best, residual_deadline, include_market, &tree_words, &seeds, &slopes);
+                self.write_residual_stage(
+                    false,
+                    best,
+                    residual_deadline,
+                    include_market,
+                    &tree_words,
+                    &seeds,
+                    &slopes,
+                );
                 STAGE_RESIDUAL
             }
             TreePrep::Ready(tree) => {
@@ -445,7 +496,10 @@ impl WorkerState {
             self.clear();
             return DONE_UNPROVEN;
         }
-        let proved = self.market.as_ref().is_some_and(|m| mip::solve(m, &[], deadline));
+        let proved = self
+            .market
+            .as_ref()
+            .is_some_and(|m| mip::solve(m, &[], deadline));
         self.clear();
         i32::from(proved)
     }
@@ -465,9 +519,12 @@ impl WorkerState {
 
     /// Worker: build and cache the residual tree from `tree_words`.
     pub fn worker_load_tree(&mut self, words: &[i32]) {
-        let Some(m) = self.market.as_ref() else { return };
+        let Some(m) = self.market.as_ref() else {
+            return;
+        };
         let t = team::decode_tree(words);
-        self.tree = match residual::prepare_tree(m, &t.credits, &t.prices, &t.usage, false, t.shape) {
+        self.tree = match residual::prepare_tree(m, &t.credits, &t.prices, &t.usage, false, t.shape)
+        {
             TreePrep::Ready(tree) => Some(tree),
             TreePrep::Done(_) => None,
         };
@@ -475,15 +532,24 @@ impl WorkerState {
 
     /// Worker: evaluate heuristic prefix `modes[..=k]`, returning updated `best`.
     pub fn worker_round(&mut self, k: usize, best: i32, deadline: f64) -> i32 {
-        let Some(m) = self.market.as_ref() else { return best };
+        let Some(m) = self.market.as_ref() else {
+            return best;
+        };
         if k >= self.modes.len() || now() >= deadline {
             return best;
         }
-        let min_spend: i64 = self.modes[..=k].iter().map(|mode| i64::from(mode.fee) + i64::from(mode.target)).sum();
+        let min_spend: i64 = self.modes[..=k]
+            .iter()
+            .map(|mode| i64::from(mode.fee) + i64::from(mode.target))
+            .sum();
         if min_spend >= best as i64 {
             return best;
         }
-        let mut state = State { best, work: std::mem::take(&mut self.work), floor: 0 };
+        let mut state = State {
+            best,
+            work: std::mem::take(&mut self.work),
+            floor: 0,
+        };
         allocate::solve_round(m, &self.modes[..=k], &mut state, deadline);
         self.work = state.work;
         state.best
@@ -493,7 +559,13 @@ impl WorkerState {
     /// up to `quantum_ms`. Writes `[best, slopes_len, ...slopes, chunks_count,
     /// (path_len, ...path, part_len, ...part)*]` into `self.out`.
     /// Returns `1` if proved or cleanly partitioned into emitted chunks, `0` on timeout/failure.
-    pub fn worker_chunk(&mut self, input: &[i32], best: i32, deadline: f64, quantum_ms: f64) -> i32 {
+    pub fn worker_chunk(
+        &mut self,
+        input: &[i32],
+        best: i32,
+        deadline: f64,
+        quantum_ms: f64,
+    ) -> i32 {
         self.out.clear();
         let (Some(m), Some(tree)) = (self.market.as_ref(), self.tree.as_ref()) else {
             return 1;
@@ -514,9 +586,23 @@ impl WorkerState {
         } else {
             deadline
         };
-        let mut state = State { best, work: std::mem::take(&mut self.work), floor: 0 };
+        let mut state = State {
+            best,
+            work: std::mem::take(&mut self.work),
+            floor: 0,
+        };
         let mut emitted = Vec::new();
-        let ok = residual::search_chunk(m, tree, &mut state, &path, &slopes_in, part, deadline, quantum_deadline, &mut emitted);
+        let ok = residual::search_chunk(
+            m,
+            tree,
+            &mut state,
+            &path,
+            &slopes_in,
+            part,
+            deadline,
+            quantum_deadline,
+            &mut emitted,
+        );
         let slopes_out = tree.slopes(state.work.memory());
         let final_best = state.best;
         self.work = state.work;

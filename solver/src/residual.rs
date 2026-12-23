@@ -55,7 +55,9 @@ fn seeds(sellers: &[Seller], limit: usize, want: usize) -> Vec<Vec<u8>> {
                 if path.len() < i || path.iter().filter(|&&d| d != 0).count() == limit {
                     vec![path]
                 } else {
-                    order(seller).map(|d| [path.as_slice(), &[d]].concat()).collect()
+                    order(seller)
+                        .map(|d| [path.as_slice(), &[d]].concat())
+                        .collect()
                 }
             })
             .collect();
@@ -66,7 +68,11 @@ fn seeds(sellers: &[Seller], limit: usize, want: usize) -> Vec<Vec<u8>> {
 /// Each seller's remembered multiplier, the part of the memory an item carries.
 fn slopes(sellers: &[Seller], memory: &[i64], into: &mut Vec<i64>) {
     into.clear();
-    into.extend(sellers.iter().map(|s| memory.get(s.tiers[0].mode.shop).copied().unwrap_or(-1)));
+    into.extend(
+        sellers
+            .iter()
+            .map(|s| memory.get(s.tiers[0].mode.shop).copied().unwrap_or(-1)),
+    );
 }
 
 fn cap(best: i32) -> i64 {
@@ -314,7 +320,10 @@ fn raw_suffixes(sellers: &mut [Seller], offsets: &[usize], size: usize) -> Optio
         offered.fill(INF);
         for tier in &seller.tiers {
             for batch in &tier.stock {
-                for (slot, &p) in offered[batch.slots.clone()].iter_mut().zip(&tier.prices[batch.prices.clone()]) {
+                for (slot, &p) in offered[batch.slots.clone()]
+                    .iter_mut()
+                    .zip(&tier.prices[batch.prices.clone()])
+                {
                     *slot = (*slot).min(p as i64 * SCALE);
                 }
             }
@@ -333,14 +342,19 @@ fn raw_suffixes(sellers: &mut [Seller], offsets: &[usize], size: usize) -> Optio
                 };
                 dest[j] = value;
                 if value != next[j] {
-                    seller.raw_changes.push(Change { slot: j, next: next[j] });
+                    seller.raw_changes.push(Change {
+                        slot: j,
+                        next: next[j],
+                    });
                 }
             }
         }
     }
     let mut root_sum = 0i64;
     for &v in &raw[..size] {
-        if v == INF { return None; }
+        if v == INF {
+            return None;
+        }
         root_sum += v;
     }
     Some((raw, root_sum))
@@ -597,11 +611,15 @@ impl Search<'_> {
         let (oa, or) = open.as_chunks::<4>();
         for a in oa {
             sum += a[0] + a[1] + a[2] + a[3];
-            if sum > cap { return true; }
+            if sum > cap {
+                return true;
+            }
         }
         for &a in or {
             sum += a;
-            if sum > cap { return true; }
+            if sum > cap {
+                return true;
+            }
         }
         sum > cap
     }
@@ -611,7 +629,9 @@ impl Search<'_> {
         let mut path = Vec::with_capacity(self.sellers.len());
         let mut slopes = Vec::with_capacity(self.sellers.len());
         let mut part = Vec::new();
-        while let Some(part_len) = crate::host::claim(self.sellers.len(), &mut path, &mut slopes, &mut part) {
+        while let Some(part_len) =
+            crate::host::claim(self.sellers.len(), &mut path, &mut slopes, &mut part)
+        {
             // Past the deadline, items only need settling.
             if crate::now() >= self.deadline {
                 crate::host::settle(false);
@@ -619,7 +639,10 @@ impl Search<'_> {
             }
             state.work.recall_at(
                 self.market.shops.len(),
-                self.sellers.iter().zip(&slopes).map(|(s, &v)| (s.tiers[0].mode.shop, v)),
+                self.sellers
+                    .iter()
+                    .zip(&slopes)
+                    .map(|(s, &v)| (s.tiers[0].mode.shop, v)),
             );
             self.frames.forced = path.len();
             self.frames.path[..path.len()].copy_from_slice(&path);
@@ -631,7 +654,9 @@ impl Search<'_> {
 
     /// Emit all remaining unsearched sibling digits at seller `i` when unwinding a quantum yield.
     fn flush_rest(&mut self, i: usize) {
-        let Some(chunk) = self.chunk.as_mut() else { return };
+        let Some(chunk) = self.chunk.as_mut() else {
+            return;
+        };
         let seller = &self.sellers[i];
         for digit in order(seller) {
             if self.frames.rest[i] & bit(digit) != 0 {
@@ -648,7 +673,16 @@ impl Search<'_> {
     /// multipliers its prefix weights were computed with, without the
     /// package multiplier. `raw_sum` tracks `sum min(open[j], raw[i][j])`.
     #[allow(clippy::too_many_arguments)]
-    fn visit(&mut self, state: &mut State, i: usize, dual: i64, basket: i64, spend: i64, fixed: i64, raw_sum: i64) -> bool {
+    fn visit(
+        &mut self,
+        state: &mut State,
+        i: usize,
+        dual: i64,
+        basket: i64,
+        spend: i64,
+        fixed: i64,
+        raw_sum: i64,
+    ) -> bool {
         self.nodes += 1;
         if (self.heuristic && self.nodes > HEURISTIC_NODES)
             || (self.nodes % 64 == 1 && crate::now() >= self.deadline)
@@ -662,7 +696,10 @@ impl Search<'_> {
             }
         }
         if let Some(chunk) = self.chunk.as_mut() {
-            if i > self.frames.forced && self.part.is_none() && (chunk.yielded || (self.nodes & 15 == 0 && crate::now() >= chunk.deadline)) {
+            if i > self.frames.forced
+                && self.part.is_none()
+                && (chunk.yielded || (self.nodes & 15 == 0 && crate::now() >= chunk.deadline))
+            {
                 if !chunk.yielded {
                     if crate::now() >= self.deadline {
                         return false;
@@ -675,38 +712,90 @@ impl Search<'_> {
         }
         let depth = self.open.len();
         if i == self.sellers.len() || depth == self.limit {
-            if self.shared { state.sync(); }
+            if self.shared {
+                state.sync();
+            }
             let c = cap(state.best);
             // No remaining seller can open: if `i == sellers.len()`, `raw_sum`
             // already equals `sum(open)`; otherwise `depth == limit` cut early.
-            if if i == self.sellers.len() { fixed + raw_sum > c } else { self.open_exceeds(depth, fixed, c) } {
+            if if i == self.sellers.len() {
+                fixed + raw_sum > c
+            } else {
+                self.open_exceeds(depth, fixed, c)
+            } {
                 return true;
             }
             self.leaves += 1;
             // Replaying a path ends at the leaf it was split from, if not pruned first.
             let part = self.part.take();
             let proved = if let Some(chunk) = self.chunk.as_mut() {
-                let mut leaf = ChunkLeaf { path: &self.frames.path[..i], chunk, deadline: self.deadline };
+                let mut leaf = ChunkLeaf {
+                    path: &self.frames.path[..i],
+                    chunk,
+                    deadline: self.deadline,
+                };
                 match part {
-                    Some(part) => crate::allocate::resume(self.market, &self.open, state, self.deadline, &part, &mut leaf),
-                    None => crate::allocate::solve(self.market, &self.open, state, self.deadline, false, &mut leaf),
+                    Some(part) => crate::allocate::resume(
+                        self.market,
+                        &self.open,
+                        state,
+                        self.deadline,
+                        &part,
+                        &mut leaf,
+                    ),
+                    None => crate::allocate::solve(
+                        self.market,
+                        &self.open,
+                        state,
+                        self.deadline,
+                        false,
+                        &mut leaf,
+                    ),
                 }
             } else if self.shared {
                 // A slow leaf keeps feeding idle members.
-                let mut leaf = Leaf { frames: &mut self.frames, sellers: self.sellers, i };
+                let mut leaf = Leaf {
+                    frames: &mut self.frames,
+                    sellers: self.sellers,
+                    i,
+                };
                 match part {
-                    Some(part) => crate::allocate::resume(self.market, &self.open, state, self.deadline, &part, &mut leaf),
-                    None => crate::allocate::solve(self.market, &self.open, state, self.deadline, false, &mut leaf),
+                    Some(part) => crate::allocate::resume(
+                        self.market,
+                        &self.open,
+                        state,
+                        self.deadline,
+                        &part,
+                        &mut leaf,
+                    ),
+                    None => crate::allocate::solve(
+                        self.market,
+                        &self.open,
+                        state,
+                        self.deadline,
+                        false,
+                        &mut leaf,
+                    ),
                 }
             } else {
-                crate::allocate::solve(self.market, &self.open, state, self.deadline, self.heuristic,
-                    &mut crate::allocate::Alone)
+                crate::allocate::solve(
+                    self.market,
+                    &self.open,
+                    state,
+                    self.deadline,
+                    self.heuristic,
+                    &mut crate::allocate::Alone,
+                )
             };
             return proved || (self.heuristic && crate::now() < self.deadline);
         }
         let seller = &self.sellers[i];
         let frames = &mut self.frames;
-        frames.rest[i] = if i < frames.forced { bit(frames.path[i]) } else { (bit(seller.tiers.len() as u8) << 1) - 1 };
+        frames.rest[i] = if i < frames.forced {
+            bit(frames.path[i])
+        } else {
+            (bit(seller.tiers.len() as u8) << 1) - 1
+        };
         let row = depth * self.size..(depth + 1) * self.size;
         let raw_i = i * self.size..(i + 1) * self.size;
         if seller.close_first && self.frames.take(i, 0) {
@@ -714,9 +803,21 @@ impl Search<'_> {
             if dual + seller.closed <= c {
                 if let Some(cost) = seller.advance(&self.prefix[row.clone()], basket) {
                     if cost <= c {
-                        if let Some(next_raw) = seller.advance_raw(&self.prefix[row.clone()], &self.raw[raw_i.clone()], raw_sum) {
+                        if let Some(next_raw) = seller.advance_raw(
+                            &self.prefix[row.clone()],
+                            &self.raw[raw_i.clone()],
+                            raw_sum,
+                        ) {
                             if fixed + next_raw <= c {
-                                if !self.visit(state, i + 1, dual + seller.closed, cost, spend, fixed, next_raw) {
+                                if !self.visit(
+                                    state,
+                                    i + 1,
+                                    dual + seller.closed,
+                                    cost,
+                                    spend,
+                                    fixed,
+                                    next_raw,
+                                ) {
                                     return false;
                                 }
                                 if self.chunk.as_ref().is_some_and(|c| c.yielded) {
@@ -741,7 +842,11 @@ impl Search<'_> {
             // recent leaves settled on is usually far stronger than the
             // root's; the future keeps the root's (see `suffixes`).
             let mode = tier.mode;
-            let slope = state.work.remembered(mode.shop).filter(|_| mode.target > 0).unwrap_or(mode.slope);
+            let slope = state
+                .work
+                .remembered(mode.shop)
+                .filter(|_| mode.target > 0)
+                .unwrap_or(mode.slope);
             let weights: &[i64] = if slope == mode.slope {
                 &tier.weights
             } else {
@@ -749,7 +854,9 @@ impl Search<'_> {
                 if entry.0 != slope {
                     entry.0 = slope;
                     entry.1.clear();
-                    entry.1.extend(tier.prices.iter().map(|&p| p as i64 * (SCALE - slope)));
+                    entry
+                        .1
+                        .extend(tier.prices.iter().map(|&p| p as i64 * (SCALE - slope)));
                 }
                 &entry.1
             };
@@ -765,7 +872,9 @@ impl Search<'_> {
                 basket,
                 raw_sum,
             );
-            let cost = added_basket + charge + tier.charge - mode.fee as i64 * SCALE - mode.target as i64 * mode.slope;
+            let cost = added_basket + charge + tier.charge
+                - mode.fee as i64 * SCALE
+                - mode.target as i64 * mode.slope;
             let new_open = &self.prefix[row.end..row.end + self.size];
             let Some(cost) = seller.advance(new_open, cost) else {
                 continue;
@@ -774,14 +883,23 @@ impl Search<'_> {
             if cost > c {
                 continue;
             }
-            let Some(next_raw) = seller.advance_raw(new_open, &self.raw[raw_i.clone()], added_raw) else {
+            let Some(next_raw) = seller.advance_raw(new_open, &self.raw[raw_i.clone()], added_raw)
+            else {
                 continue;
             };
             if fixed + charge + next_raw > c {
                 continue;
             }
             self.open.push(tier.mode);
-            let done = self.visit(state, i + 1, dual + tier.delta, cost, minimum, fixed + charge, next_raw);
+            let done = self.visit(
+                state,
+                i + 1,
+                dual + tier.delta,
+                cost,
+                minimum,
+                fixed + charge,
+                next_raw,
+            );
             self.open.pop();
             if !done {
                 return false;
@@ -796,9 +914,19 @@ impl Search<'_> {
             if dual + seller.closed <= c {
                 if let Some(cost) = seller.advance(&self.prefix[row.clone()], basket) {
                     if cost <= c {
-                        if let Some(next_raw) = seller.advance_raw(&self.prefix[row.clone()], &self.raw[raw_i], raw_sum) {
+                        if let Some(next_raw) =
+                            seller.advance_raw(&self.prefix[row.clone()], &self.raw[raw_i], raw_sum)
+                        {
                             if fixed + next_raw <= c {
-                                if !self.visit(state, i + 1, dual + seller.closed, cost, spend, fixed, next_raw) {
+                                if !self.visit(
+                                    state,
+                                    i + 1,
+                                    dual + seller.closed,
+                                    cost,
+                                    spend,
+                                    fixed,
+                                    next_raw,
+                                ) {
                                     return false;
                                 }
                                 if self.chunk.as_ref().is_some_and(|c| c.yielded) {
@@ -981,7 +1109,12 @@ pub fn search_prepared(m: &Market, tree: &PreparedTree, state: &mut State, deadl
         raw: &tree.raw,
         shared: false,
         chunk: None,
-        frames: Frames { path: vec![0; tree.sellers.len()], forced: 0, rest: vec![0; tree.sellers.len()], slopes: Vec::new() },
+        frames: Frames {
+            path: vec![0; tree.sellers.len()],
+            forced: 0,
+            rest: vec![0; tree.sellers.len()],
+            slopes: Vec::new(),
+        },
         part: None,
     };
     let done = search.visit(state, 0, tree.base, tree.basket, 0, 0, tree.root_raw);
@@ -1010,7 +1143,10 @@ pub fn search_chunk(
     if !slopes_in.is_empty() {
         state.work.recall_at(
             m.shops.len(),
-            tree.sellers.iter().zip(slopes_in).map(|(s, &v)| (s.tiers[0].mode.shop, v)),
+            tree.sellers
+                .iter()
+                .zip(slopes_in)
+                .map(|(s, &v)| (s.tiers[0].mode.shop, v)),
         );
     }
     let depth = tree.sellers.len().min(tree.limit);
@@ -1100,7 +1236,12 @@ pub fn search(
         raw: &tree.raw,
         shared,
         chunk: None,
-        frames: Frames { path: vec![0; tree.sellers.len()], forced: 0, rest: vec![0; tree.sellers.len()], slopes: Vec::new() },
+        frames: Frames {
+            path: vec![0; tree.sellers.len()],
+            forced: 0,
+            rest: vec![0; tree.sellers.len()],
+            slopes: Vec::new(),
+        },
         part: None,
     };
     let before = state.work.nodes;
@@ -1111,7 +1252,13 @@ pub fn search(
     } else {
         search.visit(state, 0, tree.base, tree.basket, 0, 0, tree.root_raw)
     };
-    crate::host::trace!("residual: {} sellers, gap {:.2}, {} nodes, {} leaves, {} allocation nodes, done {done}",
-        search.sellers.len(), tree.gap as f64 / SCALE as f64, search.nodes, search.leaves, state.work.nodes - before);
+    crate::host::trace!(
+        "residual: {} sellers, gap {:.2}, {} nodes, {} leaves, {} allocation nodes, done {done}",
+        search.sellers.len(),
+        tree.gap as f64 / SCALE as f64,
+        search.nodes,
+        search.leaves,
+        state.work.nodes - before
+    );
     done && !tree.heuristic && crate::now() < deadline
 }

@@ -87,8 +87,8 @@ bun run dev:firefox    # Firefox
 bun test               # unit tests
 bun run compile        # type-check with tsrs --fast
 bun run lint           # oxlint
-bun run format         # oxfmt
-bun run format:check   # oxfmt --check
+bun run format         # oxfmt + cargo fmt
+bun run format:check   # oxfmt --check + cargo fmt --check
 ```
 
 The Rust release profile uses fat LTO with a single codegen unit. The wasm solver links with

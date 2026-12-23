@@ -49,53 +49,114 @@ mod imp {
         fn clock() -> f64;
         fn incumbent(takes: *const usize, len: usize, cost: i32);
         fn progress(floor: f64);
-        fn milp(cols: usize, rows: usize, nnz: usize, cost: *const f64, upper: *const f64,
-            lo: *const f64, hi: *const f64, starts: *const i32, index: *const i32,
-            value: *const f64, ids: *const i32, penalty: f64, seconds: f64) -> i32;
+        fn milp(
+            cols: usize,
+            rows: usize,
+            nnz: usize,
+            cost: *const f64,
+            upper: *const f64,
+            lo: *const f64,
+            hi: *const f64,
+            starts: *const i32,
+            index: *const i32,
+            value: *const f64,
+            ids: *const i32,
+            penalty: f64,
+            seconds: f64,
+        ) -> i32;
         fn shared() -> i32;
         fn followers() -> i32;
         fn post_market(words: *const i32, len: usize);
         fn market_len() -> i32;
         fn read_market(words: *mut i32);
-        fn publish(words: *const i32, len: usize, paths: *const u8, size: usize, slopes: *const i64, sellers: usize);
+        fn publish(
+            words: *const i32,
+            len: usize,
+            paths: *const u8,
+            size: usize,
+            slopes: *const i64,
+            sellers: usize,
+        );
         fn join() -> i32;
         fn next() -> i32;
         fn fetch(words: *mut i32);
         fn finish();
         fn starving() -> i32;
-        fn donate(path: *const u8, len: usize, slopes: *const i64, sellers: usize, part: *const i32, size: usize) -> i32;
+        fn donate(
+            path: *const u8,
+            len: usize,
+            slopes: *const i64,
+            sellers: usize,
+            part: *const i32,
+            size: usize,
+        ) -> i32;
         fn steal(path: *mut u8, slopes: *mut i64, part: *mut i32) -> i32;
         fn resolve(done: i32);
     }
 
     /// Monotonic milliseconds.
-    pub fn now() -> f64 { unsafe { clock() } }
+    pub fn now() -> f64 {
+        unsafe { clock() }
+    }
 
     /// A complete plan as (listing, quantity) pairs. JS copies it synchronously
     /// and recomputes its cost from the listing records.
-    pub fn report(pairs: &[usize], cost: i32) { unsafe { incumbent(pairs.as_ptr(), pairs.len(), cost) } }
+    pub fn report(pairs: &[usize], cost: i32) {
+        unsafe { incumbent(pairs.as_ptr(), pairs.len(), cost) }
+    }
 
     /// A proven lower bound on the optimum, in cents.
-    pub fn floor(cents: f64) { unsafe { progress(cents) } }
+    pub fn floor(cents: f64) {
+        unsafe { progress(cents) }
+    }
 
     /// JS borrows these slices during the call and reports incumbents itself.
     #[allow(clippy::too_many_arguments)]
-    pub fn mip(cost: &[f64], upper: &[f64], lo: &[f64], hi: &[f64], starts: &[i32], index: &[i32],
-        value: &[f64], ids: &[i32], penalty: f64, seconds: f64) -> bool {
+    pub fn mip(
+        cost: &[f64],
+        upper: &[f64],
+        lo: &[f64],
+        hi: &[f64],
+        starts: &[i32],
+        index: &[i32],
+        value: &[f64],
+        ids: &[i32],
+        penalty: f64,
+        seconds: f64,
+    ) -> bool {
         unsafe {
-            milp(cost.len(), lo.len(), value.len(), cost.as_ptr(), upper.as_ptr(), lo.as_ptr(), hi.as_ptr(),
-                starts.as_ptr(), index.as_ptr(), value.as_ptr(), ids.as_ptr(), penalty, seconds) == 1
+            milp(
+                cost.len(),
+                lo.len(),
+                value.len(),
+                cost.as_ptr(),
+                upper.as_ptr(),
+                lo.as_ptr(),
+                hi.as_ptr(),
+                starts.as_ptr(),
+                index.as_ptr(),
+                value.as_ptr(),
+                ids.as_ptr(),
+                penalty,
+                seconds,
+            ) == 1
         }
     }
 
     /// The cheapest plan cost any team member has reported, or i32::MAX.
-    pub fn best() -> i32 { unsafe { shared() } }
+    pub fn best() -> i32 {
+        unsafe { shared() }
+    }
 
     /// Followers waiting for the leader's trees; zero when solving alone.
-    pub fn helpers() -> usize { unsafe { followers() as usize } }
+    pub fn helpers() -> usize {
+        unsafe { followers() as usize }
+    }
 
     /// Leader: hand every follower the market, once per solve, before any tree.
-    pub fn introduce(words: &[i32]) { unsafe { post_market(words.as_ptr(), words.len()) } }
+    pub fn introduce(words: &[i32]) {
+        unsafe { post_market(words.as_ptr(), words.len()) }
+    }
 
     /// Follower: the introduced market.
     pub fn market() -> Vec<i32> {
@@ -107,13 +168,27 @@ mod imp {
     /// Leader: hand every follower a job with these items queued, all with
     /// the same multipliers. Requires `helpers() > 0`.
     pub fn share(words: &[i32], paths: &[Vec<u8>], slopes: &[i64]) {
-        let flat: Vec<u8> = paths.iter().flat_map(|p| std::iter::once(p.len() as u8).chain(p.iter().copied())).collect();
-        unsafe { publish(words.as_ptr(), words.len(), flat.as_ptr(), flat.len(), slopes.as_ptr(), slopes.len()) }
+        let flat: Vec<u8> = paths
+            .iter()
+            .flat_map(|p| std::iter::once(p.len() as u8).chain(p.iter().copied()))
+            .collect();
+        unsafe {
+            publish(
+                words.as_ptr(),
+                words.len(),
+                flat.as_ptr(),
+                flat.len(),
+                slopes.as_ptr(),
+                slopes.len(),
+            )
+        }
     }
 
     /// Leader, once every item is settled: close the job and wait for the
     /// followers inside it to leave; true if every item was settled as done.
-    pub fn gather() -> bool { unsafe { join() == 1 } }
+    pub fn gather() -> bool {
+        unsafe { join() == 1 }
+    }
 
     /// Follower: wait for news, or None once the leader is done. A market
     /// introduction may be missed, and so may a job closed before this
@@ -129,36 +204,59 @@ mod imp {
     }
 
     /// Follower: leave the current job.
-    pub fn done() { unsafe { finish() } }
+    pub fn done() {
+        unsafe { finish() }
+    }
 
     /// Whether a member waits for an item.
-    pub fn hungry() -> bool { unsafe { starving() == 1 } }
+    pub fn hungry() -> bool {
+        unsafe { starving() == 1 }
+    }
 
     /// Queue an item: a path, its multipliers and, for a split leaf, a part
     /// of at most `super::PART` words. Parts go first: their leaf is already
     /// being searched. False if the queue is full.
     pub fn give(path: &[u8], slopes: &[i64], part: &[i32]) -> bool {
-        unsafe { donate(path.as_ptr(), path.len(), slopes.as_ptr(), slopes.len(), part.as_ptr(), part.len()) == 1 }
+        unsafe {
+            donate(
+                path.as_ptr(),
+                path.len(),
+                slopes.as_ptr(),
+                slopes.len(),
+                part.as_ptr(),
+                part.len(),
+            ) == 1
+        }
     }
 
     /// Wait for an item of at most `len` digits and multipliers, writing into
     /// the caller's reusable buffers and returning the part length, or None
     /// once every item of the job is settled.
-    pub fn claim(len: usize, path: &mut Vec<u8>, slopes: &mut Vec<i64>, part: &mut Vec<i32>) -> Option<usize> {
+    pub fn claim(
+        len: usize,
+        path: &mut Vec<u8>,
+        slopes: &mut Vec<i64>,
+        part: &mut Vec<i32>,
+    ) -> Option<usize> {
         path.resize(len, 0);
         slopes.resize(len, 0);
         if part.len() < super::PART {
             part.resize(super::PART, 0);
         }
         // The path length, 256 times the number of multipliers and 65536 times the part's words.
-        let n = usize::try_from(unsafe { steal(path.as_mut_ptr(), slopes.as_mut_ptr(), part.as_mut_ptr()) }).ok()?;
+        let n = usize::try_from(unsafe {
+            steal(path.as_mut_ptr(), slopes.as_mut_ptr(), part.as_mut_ptr())
+        })
+        .ok()?;
         path.truncate(n % 256);
         slopes.truncate(n / 256 % 256);
         Some(n / 65536)
     }
 
     /// Report whether the item from `claim` was done in time.
-    pub fn settle(done: bool) { unsafe { resolve(done as i32) } }
+    pub fn settle(done: bool) {
+        unsafe { resolve(done as i32) }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -217,7 +315,9 @@ mod imp {
         fn wait(&self, ready: impl Fn() -> bool) {
             let start = Instant::now();
             while start.elapsed() < Duration::from_micros(200) {
-                if ready() { return; }
+                if ready() {
+                    return;
+                }
                 std::hint::spin_loop();
             }
             let mut bell = self.bell.lock().unwrap();
@@ -232,12 +332,15 @@ mod imp {
         }
 
         fn post(&self, kind: u64) {
-            self.news.store(((self.news.load(SeqCst) >> 2) + 1) * 4 + kind, SeqCst);
+            self.news
+                .store(((self.news.load(SeqCst) >> 2) + 1) * 4 + kind, SeqCst);
             self.wake();
         }
 
         fn leave(&self) {
-            if self.inside.fetch_sub(1, SeqCst) == 1 { self.wake(); }
+            if self.inside.fetch_sub(1, SeqCst) == 1 {
+                self.wake();
+            }
         }
     }
 
@@ -248,9 +351,13 @@ mod imp {
         static SEEN: Cell<u64> = const { Cell::new(0) };
     }
 
-    fn team() -> Option<Arc<Team>> { TEAM.with_borrow(|t| t.clone()) }
+    fn team() -> Option<Arc<Team>> {
+        TEAM.with_borrow(|t| t.clone())
+    }
 
-    fn with_team<R>(f: impl FnOnce(&Team) -> R) -> Option<R> { TEAM.with_borrow(|t| t.as_deref().map(f)) }
+    fn with_team<R>(f: impl FnOnce(&Team) -> R) -> Option<R> {
+        TEAM.with_borrow(|t| t.as_deref().map(f))
+    }
 
     fn with_log<R>(f: impl FnOnce(&mut Log) -> R) -> R {
         match team() {
@@ -259,11 +366,15 @@ mod imp {
         }
     }
 
-    pub fn take() -> Log { LOG.take() }
+    pub fn take() -> Log {
+        LOG.take()
+    }
 
     static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
-    pub fn now() -> f64 { START.elapsed().as_secs_f64() * 1000. }
+    pub fn now() -> f64 {
+        START.elapsed().as_secs_f64() * 1000.
+    }
 
     /// Team members log a plan only if it lowers the shared cost, under the
     /// log lock, so the log stays in decreasing order.
@@ -281,17 +392,34 @@ mod imp {
         }
     }
 
-    pub fn floor(cents: f64) { with_log(|log| log.floor = log.floor.max(cents)); }
+    pub fn floor(cents: f64) {
+        with_log(|log| log.floor = log.floor.max(cents));
+    }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn mip(_: &[f64], _: &[f64], _: &[f64], _: &[f64], _: &[i32], _: &[i32], _: &[f64], _: &[i32], _: f64, _: f64) -> bool {
+    pub fn mip(
+        _: &[f64],
+        _: &[f64],
+        _: &[f64],
+        _: &[f64],
+        _: &[i32],
+        _: &[i32],
+        _: &[f64],
+        _: &[i32],
+        _: f64,
+        _: f64,
+    ) -> bool {
         with_log(|log| log.mip = true);
         false
     }
 
-    pub fn best() -> i32 { with_team(|t| t.best.load(SeqCst)).unwrap_or(i32::MAX) }
+    pub fn best() -> i32 {
+        with_team(|t| t.best.load(SeqCst)).unwrap_or(i32::MAX)
+    }
 
-    pub fn helpers() -> usize { with_team(|t| t.followers).unwrap_or(0) }
+    pub fn helpers() -> usize {
+        with_team(|t| t.followers).unwrap_or(0)
+    }
 
     pub fn introduce(words: &[i32]) {
         let team = team().expect("a team");
@@ -299,12 +427,17 @@ mod imp {
         team.post(MARKET);
     }
 
-    pub fn market() -> Vec<i32> { team().expect("a team").market.lock().unwrap().to_vec() }
+    pub fn market() -> Vec<i32> {
+        team().expect("a team").market.lock().unwrap().to_vec()
+    }
 
     pub fn share(words: &[i32], paths: &[Vec<u8>], slopes: &[i64]) {
         let team = team().expect("a team");
         *team.job.lock().unwrap() = Arc::new(words.to_vec());
-        *team.queue.lock().unwrap() = paths.iter().map(|p| (p.clone(), slopes.to_vec(), Vec::new())).collect();
+        *team.queue.lock().unwrap() = paths
+            .iter()
+            .map(|p| (p.clone(), slopes.to_vec(), Vec::new()))
+            .collect();
         team.queued.store(paths.len(), SeqCst);
         team.active.store(paths.len(), SeqCst);
         team.idle.store(0, SeqCst);
@@ -347,7 +480,9 @@ mod imp {
         }
     }
 
-    pub fn done() { team().expect("a team").leave(); }
+    pub fn done() {
+        team().expect("a team").leave();
+    }
 
     pub fn hungry() -> bool {
         with_team(|t| t.idle.load(SeqCst) > t.queued.load(SeqCst)).unwrap_or(false)
@@ -358,19 +493,30 @@ mod imp {
         assert!(part.len() <= super::PART);
         let mut queue = team.queue.lock().unwrap();
         // The capacity of `team.ts`.
-        if queue.len() >= 256 { return false; }
+        if queue.len() >= 256 {
+            return false;
+        }
         // Counted under the lock, so `queued` never runs below a claim.
         team.active.fetch_add(1, SeqCst);
         team.queued.fetch_add(1, SeqCst);
         let item = (path.to_vec(), slopes.to_vec(), part.to_vec());
-        if part.is_empty() { queue.push_back(item) } else { queue.push_front(item) }
+        if part.is_empty() {
+            queue.push_back(item)
+        } else {
+            queue.push_front(item)
+        }
         drop(queue);
         team.version.fetch_add(1, SeqCst);
         team.wake();
         true
     }
 
-    pub fn claim(_: usize, path: &mut Vec<u8>, slopes: &mut Vec<i64>, part: &mut Vec<i32>) -> Option<usize> {
+    pub fn claim(
+        _: usize,
+        path: &mut Vec<u8>,
+        slopes: &mut Vec<i64>,
+        part: &mut Vec<i32>,
+    ) -> Option<usize> {
         let team = team().expect("a team");
         loop {
             // Read before looking: a donation or the last settle after this ends the wait.
@@ -396,7 +542,9 @@ mod imp {
 
     pub fn settle(done: bool) {
         let team = team().expect("a team");
-        if !done { team.complete.store(false, SeqCst); }
+        if !done {
+            team.complete.store(false, SeqCst);
+        }
         if team.active.fetch_sub(1, SeqCst) == 1 {
             team.version.fetch_add(1, SeqCst);
             team.wake();
@@ -405,7 +553,12 @@ mod imp {
 
     /// Runs `lead` on this thread with `threads - 1` followers running
     /// `follow`, then stops them. The team's log becomes this thread's.
-    pub fn team_run<R>(threads: usize, start: i32, lead: impl FnOnce() -> R, follow: impl Fn() + Sync) -> R {
+    pub fn team_run<R>(
+        threads: usize,
+        start: i32,
+        lead: impl FnOnce() -> R,
+        follow: impl Fn() + Sync,
+    ) -> R {
         let team = Arc::new(Team {
             best: AtomicI32::new(if start < 0 { i32::MAX } else { start }),
             followers: threads.saturating_sub(1),

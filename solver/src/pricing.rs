@@ -215,7 +215,11 @@ impl Pricer {
         } = self.relax(shop, idx, pi, cutoff);
         let seller = &mut self.sellers[idx];
         let work = &mut self.work;
-        let free_cut = if both_tiers { cutoff } else { cutoff.min(price.paid) };
+        let free_cut = if both_tiers {
+            cutoff
+        } else {
+            cutoff.min(price.paid)
+        };
         if !reached && price.free < free_cut {
             if price.free == ceiling {
                 if price.free < price.paid {
@@ -296,7 +300,11 @@ impl Discrete {
         let mut expanded = 0;
         let target_usize = target as usize;
         let use_bitset = target > 0 && target_usize <= 2048;
-        let words = if use_bitset { target_usize.div_ceil(64) } else { 0 };
+        let words = if use_bitset {
+            target_usize.div_ceil(64)
+        } else {
+            0
+        };
         let tail_mask = if use_bitset && !target_usize.is_multiple_of(64) {
             (1u64 << (target_usize % 64)) - 1
         } else {
@@ -317,7 +325,12 @@ impl Discrete {
                     .iter()
                     .try_fold(cap, |left, r| left.checked_sub(r.qty))
                     .is_some();
-            if !independent && use_bitset && cap > 1 && cap <= 64 && g.rows.first().is_some_and(|r| r.price > 0) {
+            if !independent
+                && use_bitset
+                && cap > 1
+                && cap <= 64
+                && g.rows.first().is_some_and(|r| r.price > 0)
+            {
                 // Bitset DP per quantity avoids repeated Vec expansion and sorting.
                 // Track tight [min_w[q], max_w[q]] nonzero word bounds per quantity.
                 bits.clear();
@@ -336,14 +349,18 @@ impl Discrete {
                     while rows.peek().is_some_and(|next| next.price == row.price) {
                         qty += rows.next().unwrap().qty.min(cap - qty);
                     }
-                    if qty == 0 { continue; }
+                    if qty == 0 {
+                        continue;
+                    }
                     let price = i64::from(row.price);
                     let next_max_q = (max_q + qty).min(cap);
                     // Transition q >= 1 first in descending order.
                     for q in (1..=max_q.min(cap - 1)).rev() {
                         let fw = min_w[q];
                         let ov_q = over[q];
-                        if fw == words && ov_q == INF { continue; }
+                        if fw == words && ov_q == INF {
+                            continue;
+                        }
                         let lw = max_w[q];
                         let q_off = q * words;
                         let max_take = qty.min(cap - q);
@@ -353,7 +370,9 @@ impl Discrete {
                             if ov_q != INF {
                                 over[dst] = over[dst].min(ov_q + add);
                             }
-                            if fw == words { continue; }
+                            if fw == words {
+                                continue;
+                            }
                             if add >= target {
                                 let min_s = fw * 64 + bits[q_off + fw].trailing_zeros() as usize;
                                 over[dst] = over[dst].min(min_s as i64 + add);
@@ -380,7 +399,9 @@ impl Discrete {
                                 }
                             }
                             let ws = shift >> 6;
-                            if fw + ws >= words { continue; }
+                            if fw + ws >= words {
+                                continue;
+                            }
                             let d_off = dst * words;
                             let bs = shift & 63;
                             let end_w = lw.min(words - 1 - ws);
@@ -388,11 +409,17 @@ impl Discrete {
                                 for w in fw..=end_w {
                                     let idx = w + ws;
                                     let mut val = bits[q_off + w];
-                                    if idx == words - 1 { val &= tail_mask; }
+                                    if idx == words - 1 {
+                                        val &= tail_mask;
+                                    }
                                     if val != 0 {
                                         bits[d_off + idx] |= val;
-                                        if idx < min_w[dst] { min_w[dst] = idx; }
-                                        if idx > max_w[dst] { max_w[dst] = idx; }
+                                        if idx < min_w[dst] {
+                                            min_w[dst] = idx;
+                                        }
+                                        if idx > max_w[dst] {
+                                            max_w[dst] = idx;
+                                        }
                                     }
                                 }
                             } else {
@@ -403,21 +430,33 @@ impl Discrete {
                                     let v = bits[q_off + w];
                                     let mut val = (v << bs) | carry;
                                     carry = v >> rbs;
-                                    if idx == words - 1 { val &= tail_mask; }
+                                    if idx == words - 1 {
+                                        val &= tail_mask;
+                                    }
                                     if val != 0 {
                                         bits[d_off + idx] |= val;
-                                        if idx < min_w[dst] { min_w[dst] = idx; }
-                                        if idx > max_w[dst] { max_w[dst] = idx; }
+                                        if idx < min_w[dst] {
+                                            min_w[dst] = idx;
+                                        }
+                                        if idx > max_w[dst] {
+                                            max_w[dst] = idx;
+                                        }
                                     }
                                 }
                                 let next_idx = end_w + 1 + ws;
                                 if carry != 0 && next_idx < words {
                                     let mut val = carry;
-                                    if next_idx == words - 1 { val &= tail_mask; }
+                                    if next_idx == words - 1 {
+                                        val &= tail_mask;
+                                    }
                                     if val != 0 {
                                         bits[d_off + next_idx] |= val;
-                                        if next_idx < min_w[dst] { min_w[dst] = next_idx; }
-                                        if next_idx > max_w[dst] { max_w[dst] = next_idx; }
+                                        if next_idx < min_w[dst] {
+                                            min_w[dst] = next_idx;
+                                        }
+                                        if next_idx > max_w[dst] {
+                                            max_w[dst] = next_idx;
+                                        }
                                     }
                                 }
                             }
@@ -433,8 +472,12 @@ impl Discrete {
                             let shift = add as usize;
                             let w = shift >> 6;
                             bits[take * words + w] |= 1u64 << (shift & 63);
-                            if w < min_w[take] { min_w[take] = w; }
-                            if w > max_w[take] { max_w[take] = w; }
+                            if w < min_w[take] {
+                                min_w[take] = w;
+                            }
+                            if w > max_w[take] {
+                                max_w[take] = w;
+                            }
                         }
                     }
                     max_q = next_max_q;
@@ -448,7 +491,10 @@ impl Discrete {
                             while v != 0 {
                                 let b = v.trailing_zeros() as usize;
                                 v &= v - 1;
-                                choices.push(Choice { spend: (w * 64 + b) as i64, qty: q });
+                                choices.push(Choice {
+                                    spend: (w * 64 + b) as i64,
+                                    qty: q,
+                                });
                             }
                         }
                     }
@@ -662,9 +708,15 @@ impl Work {
         let (mut lo, mut hi) = (0usize, items.len());
         while hi - lo > 8 {
             let mid = lo + (hi - lo) / 2;
-            if cmp(&items[mid], &items[lo]).is_lt() { items.swap(lo, mid); }
-            if cmp(&items[hi - 1], &items[lo]).is_lt() { items.swap(lo, hi - 1); }
-            if cmp(&items[hi - 1], &items[mid]).is_lt() { items.swap(mid, hi - 1); }
+            if cmp(&items[mid], &items[lo]).is_lt() {
+                items.swap(lo, mid);
+            }
+            if cmp(&items[hi - 1], &items[lo]).is_lt() {
+                items.swap(lo, hi - 1);
+            }
+            if cmp(&items[hi - 1], &items[mid]).is_lt() {
+                items.swap(mid, hi - 1);
+            }
             let (pc, pp) = (items[mid].cost, items[mid].price);
             let (mut lt, mut i, mut gt) = (lo, lo, hi);
             let (mut w_less, mut c_less) = (0i64, 0i64);
@@ -856,8 +908,12 @@ impl Work {
                 let p = opt0.spend;
                 let mut a = if use0 { 0 } else { flen };
                 let mut b = if use1 { 0 } else { flen };
-                while a + 1 < flen && self.frontier[a + 1].spend + p >= left { a += 1; }
-                while b + 1 < flen && self.frontier[b + 1].spend >= left { b += 1; }
+                while a + 1 < flen && self.frontier[a + 1].spend + p >= left {
+                    a += 1;
+                }
+                while b + 1 < flen && self.frontier[b + 1].spend >= left {
+                    b += 1;
+                }
                 self.next_frontier.clear();
                 let mut best_cost = INF;
                 let mut cost_cap = limit - fixed - after.cost;
@@ -865,13 +921,27 @@ impl Work {
                 loop {
                     let sa = if a < flen {
                         let sp = (self.frontier[a].spend + p).min(left);
-                        if sp >= min_spend { sp } else { -1 }
-                    } else { -1 };
+                        if sp >= min_spend {
+                            sp
+                        } else {
+                            -1
+                        }
+                    } else {
+                        -1
+                    };
                     let sb = if b < flen {
                         let sp = self.frontier[b].spend.min(left);
-                        if sp >= min_spend { sp } else { -1 }
-                    } else { -1 };
-                    if sa < 0 && sb < 0 { break; }
+                        if sp >= min_spend {
+                            sp
+                        } else {
+                            -1
+                        }
+                    } else {
+                        -1
+                    };
+                    if sa < 0 && sb < 0 {
+                        break;
+                    }
                     let (spend, cost, parent, take0) = if sa > sb {
                         let prev = &self.frontier[a];
                         a += 1;
@@ -887,7 +957,11 @@ impl Work {
                         b += 1;
                         let ca = pa.cost + d0;
                         let cb = pb.cost;
-                        if ca <= cb { (sa, ca, pa.path, true) } else { (sb, cb, pb.path, false) }
+                        if ca <= cb {
+                            (sa, ca, pa.path, true)
+                        } else {
+                            (sb, cb, pb.path, false)
+                        }
                     };
                     if cost >= best_cost || cost >= cost_cap || cost >= adj_base + slope * spend {
                         continue;
@@ -899,7 +973,11 @@ impl Work {
                         adj_base = limit - fixed - after.adjusted - slope * left;
                     }
                     let path = if take0 {
-                        self.paths.push(Link { parent, group: s.group, qty: opt0.qty });
+                        self.paths.push(Link {
+                            parent,
+                            group: s.group,
+                            qty: opt0.qty,
+                        });
                         self.paths.len()
                     } else {
                         parent
@@ -939,7 +1017,8 @@ impl Work {
                     }
                     best_d = d;
                     if d - stage_cost >= limit - root.cost
-                        || d - slope * opt.spend - stage_adj >= limit - root.adjusted - slope * target
+                        || d - slope * opt.spend - stage_adj
+                            >= limit - root.adjusted - slope * target
                     {
                         continue;
                     }
@@ -960,17 +1039,26 @@ impl Work {
                         cost_cap = limit - fixed - after.cost;
                         adj_base = limit - fixed - after.adjusted - slope * left;
                     }
-                    if let Some(last) = self.next_frontier.last_mut().filter(|st| st.spend == spend) {
+                    if let Some(last) = self.next_frontier.last_mut().filter(|st| st.spend == spend)
+                    {
                         last.cost = cost;
                         last.path = opt.qty;
                     } else {
-                        self.next_frontier.push(State { cost, spend, path: opt.qty });
+                        self.next_frontier.push(State {
+                            cost,
+                            spend,
+                            path: opt.qty,
+                        });
                     }
                 }
                 for st in &mut self.next_frontier {
                     let qty = st.path;
                     st.path = if qty != 0 {
-                        self.paths.push(Link { parent: prev_path, group: s.group, qty });
+                        self.paths.push(Link {
+                            parent: prev_path,
+                            group: s.group,
+                            qty,
+                        });
                         self.paths.len()
                     } else {
                         prev_path
@@ -1030,10 +1118,7 @@ impl Work {
                     }
                     let cost = prev.cost + d;
                     let cell = &mut self.table[spend as usize];
-                    if cost >= cell.cost
-                        || cost >= cost_cap
-                        || cost >= adj_base + slope * spend
-                    {
+                    if cost >= cell.cost || cost >= cost_cap || cost >= adj_base + slope * spend {
                         continue;
                     }
                     if spend == left {

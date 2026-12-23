@@ -19,8 +19,8 @@
     "compile": "bun scripts/build-solver.ts && bunx tsrs --fast",
     "test": "bun scripts/build-solver.ts && bun test",
     "lint": "oxlint src scripts wxt.config.ts",
-    "format": "oxfmt src scripts wxt.config.ts",
-    "format:check": "oxfmt --check src scripts wxt.config.ts",
+    "format": "oxfmt src scripts wxt.config.ts && cargo fmt --manifest-path solver/Cargo.toml --all",
+    "format:check": "oxfmt --check src scripts wxt.config.ts && cargo fmt --manifest-path solver/Cargo.toml --all -- --check",
     "postinstall": "bun scripts/build-solver.ts && bunx wxt prepare"
   },
   "dependencies": {
