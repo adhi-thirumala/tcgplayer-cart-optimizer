@@ -45,7 +45,9 @@ fn trim(shop: &mut Shop, need: &[usize]) {
                 let qty = left.min(row.qty);
                 max_sub += qty as i64 * row.price as i64;
                 left -= qty;
-                if left == 0 { break; }
+                if left == 0 {
+                    break;
+                }
             }
         }
     }
@@ -83,7 +85,9 @@ fn savings(units: &[Unit], slots: &[i32], start: &[usize]) -> (i64, i64) {
     let mut sub = 0;
     for u in units {
         let run = &slots[start[u.k as usize] + u.pos as usize..][..u.qty as usize];
-        let (Some(&first), Some(&last)) = (run.first(), run.last()) else { continue };
+        let (Some(&first), Some(&last)) = (run.first(), run.last()) else {
+            continue;
+        };
         if first == last {
             // Equal ends bound a run of equal slots, such as unopened ones.
             let take = (first > u.price) as i64 * run.len() as i64;
@@ -102,28 +106,48 @@ fn savings(units: &[Unit], slots: &[i32], start: &[usize]) -> (i64, i64) {
 
 // A cheap replacement can strand a previously free package just below
 // threshold. Try buying the missing subtotal back from that same shop.
-fn repair(sellers: &[Seller], s: usize, shop_data: &Shop, basket: &mut [Basket], totals: &mut [i64]) {
+fn repair(
+    sellers: &[Seller],
+    s: usize,
+    shop_data: &Shop,
+    basket: &mut [Basket],
+    totals: &mut [i64],
+) {
     let shop = &sellers[s];
     let short = shop.target as i64 - totals[s];
-    if totals[s] < 0 || short <= 0 { return; }
+    if totals[s] < 0 || short <= 0 {
+        return;
+    }
     let mut best = shop.under as i64;
     let mut change = None;
     for g in &shop_data.groups {
         let req = g.req;
         let items = &basket[req].offers;
         for &row in &g.rows {
-            if row.price == 0 { continue; }
+            if row.price == 0 {
+                continue;
+            }
             let qty = (short as usize).div_ceil(row.price as usize);
-            if qty > row.qty { continue; }
-            let used = items.iter().find(|x| x.row.id == row.id).map_or(0, |x| x.row.qty);
-            if qty + used > row.qty { continue; }
+            if qty > row.qty {
+                continue;
+            }
+            let used = items
+                .iter()
+                .find(|x| x.row.id == row.id)
+                .map_or(0, |x| x.row.qty);
+            if qty + used > row.qty {
+                continue;
+            }
             for (i, x) in items.iter().enumerate() {
-                if x.shop == s || x.row.qty < qty { continue; }
+                if x.shop == s || x.row.qty < qty {
+                    continue;
+                }
                 let other = &sellers[x.shop];
                 let old = totals[x.shop];
                 let new = old - qty as i64 * x.row.price as i64;
                 let fee = if new == 0 { 0 } else { other.fee(new as i32) };
-                let cost = (row.price - x.row.price) as i64 * qty as i64 + shop.over as i64
+                let cost = (row.price - x.row.price) as i64 * qty as i64
+                    + shop.over as i64
                     + (fee - other.fee(old as i32)) as i64;
                 if cost < best {
                     best = cost;
@@ -136,10 +160,14 @@ fn repair(sellers: &[Seller], s: usize, shop_data: &Shop, basket: &mut [Basket],
         let items = &mut basket[k].offers;
         let x = &mut items[i];
         totals[x.shop] -= x.row.price as i64 * row.qty as i64;
-        if totals[x.shop] == 0 { totals[x.shop] = -1; }
+        if totals[x.shop] == 0 {
+            totals[x.shop] = -1;
+        }
         totals[s] += row.price as i64 * row.qty as i64;
         x.row.qty -= row.qty;
-        if x.row.qty == 0 { items.remove(i); }
+        if x.row.qty == 0 {
+            items.remove(i);
+        }
         if let Some(x) = items.iter_mut().find(|x| x.row.id == row.id) {
             x.row.qty += row.qty;
         } else {
@@ -152,11 +180,18 @@ fn repair(sellers: &[Seller], s: usize, shop_data: &Shop, basket: &mut [Basket],
 // When only one package remains, an incomplete seller cannot finish the
 // cart even if its prices are excellent. Count the still-needed prefix of
 // each group, including sellers outside the heuristic's savings ceiling.
-fn finishing_shop(f: &Compact, basket: &[Basket], selected: &[usize], missing: usize) -> Option<usize> {
+fn finishing_shop(
+    f: &Compact,
+    basket: &[Basket],
+    selected: &[usize],
+    missing: usize,
+) -> Option<usize> {
     let mut best = None;
     for (s, shop) in f.sellers.iter().enumerate() {
         // The basket already includes these shops' available copies.
-        if selected.contains(&s) { continue; }
+        if selected.contains(&s) {
+            continue;
+        }
         let mut count = 0;
         let mut sub = 0;
         for u in f.stock.of(s) {
@@ -168,7 +203,9 @@ fn finishing_shop(f: &Compact, basket: &[Basket], selected: &[usize], missing: u
         }
         if count == missing {
             let cost = sub + shop.fee(sub);
-            if best.is_none_or(|(price, _)| cost < price) { best = Some((cost, s)); }
+            if best.is_none_or(|(price, _)| cost < price) {
+                best = Some((cost, s));
+            }
         }
     }
     best.map(|(_, s)| s)
@@ -190,7 +227,10 @@ fn seed(f: &Compact, floors: &[i32]) -> (Option<Plan>, Vec<i32>) {
     let mut selected_shops: Vec<Shop> = Vec::new();
     let mut row_buf = Vec::new();
     let mut winning = floors.to_vec();
-    let mut best = Plan { cost: i32::MAX, ..Plan::default() };
+    let mut best = Plan {
+        cost: i32::MAX,
+        ..Plan::default()
+    };
     let mut missing = f.need.iter().sum::<usize>();
     for round in 0..f.limit.min(12) {
         let pick = if missing > 0 && round + 1 == f.limit {
@@ -204,13 +244,19 @@ fn seed(f: &Compact, floors: &[i32]) -> (Option<Plan>, Vec<i32>) {
             let mut pick = None;
             let mut best_gain = -INF;
             for (b, top) in blocks.iter_mut().enumerate() {
-                if *top <= best_gain { continue; }
+                if *top <= best_gain {
+                    continue;
+                }
                 let end = (b * BLOCK + BLOCK).min(upper.len());
                 *top = -INF;
                 for s in b * BLOCK..end {
                     if upper[s] > best_gain {
                         let units = f.stock.of(s);
-                        let (gain, sub) = if round == 0 { opening(units, &ceiling) } else { savings(units, &slots, &start) };
+                        let (gain, sub) = if round == 0 {
+                            opening(units, &ceiling)
+                        } else {
+                            savings(units, &slots, &start)
+                        };
                         // These estimates affect only the heuristic, never screening.
                         if gain == 0 {
                             upper[s] = -INF;
@@ -227,10 +273,14 @@ fn seed(f: &Compact, floors: &[i32]) -> (Option<Plan>, Vec<i32>) {
                     *top = (*top).max(upper[s]);
                 }
             }
-            if missing == 0 && best_gain <= 0 { break; }
+            if missing == 0 && best_gain <= 0 {
+                break;
+            }
             pick
         };
-        let Some(s) = pick else { break; };
+        let Some(s) = pick else {
+            break;
+        };
         upper[s] = -INF;
         selected.push(s);
         let shop = f.shop(s, &mut row_buf, |_, rows| rows.len());
@@ -241,29 +291,40 @@ fn seed(f: &Compact, floors: &[i32]) -> (Option<Plan>, Vec<i32>) {
             missing -= b.filled - old;
         }
         selected_shops.push(shop);
-        if missing != 0 { continue; }
-        for &j in &selected { totals[j] = -1; }
+        if missing != 0 {
+            continue;
+        }
+        for &j in &selected {
+            totals[j] = -1;
+        }
         for b in &basket {
             for x in &b.offers {
                 let sub = &mut totals[x.shop];
                 *sub = (*sub).max(0) + x.row.price as i64 * x.row.qty as i64;
             }
         }
-        for (&j, shop) in selected.iter().zip(&selected_shops) { repair(&f.sellers, j, shop, &mut basket, &mut totals); }
+        for (&j, shop) in selected.iter().zip(&selected_shops) {
+            repair(&f.sellers, j, shop, &mut basket, &mut totals);
+        }
         let mut cost = 0;
         for &j in &selected {
             let sub = totals[j];
-            if sub >= 0 { cost += sub + f.sellers[j].fee(sub as i32) as i64; }
+            if sub >= 0 {
+                cost += sub + f.sellers[j].fee(sub as i32) as i64;
+            }
         }
         if cost < best.cost as i64 {
             best.cost = cost as i32;
             best.takes.clear();
-            for (k,b) in basket.iter().enumerate() {
+            for (k, b) in basket.iter().enumerate() {
                 winning[k] = b.marginal();
-                best.takes.extend(b.offers.iter().map(|x| (x.row.id, x.row.qty)));
+                best.takes
+                    .extend(b.offers.iter().map(|x| (x.row.id, x.row.qty)));
             }
         }
-        if round >= 5 && cost > best.cost as i64 { break; }
+        if round >= 5 && cost > best.cost as i64 {
+            break;
+        }
     }
     if best.cost == i32::MAX {
         // The item-only solution often completes sparse markets in which
@@ -274,14 +335,23 @@ fn seed(f: &Compact, floors: &[i32]) -> (Option<Plan>, Vec<i32>) {
         }
         let mut packages = 0;
         let mut cost = 0;
-        for (shop,&sub) in f.sellers.iter().zip(&totals) {
-            if sub < 0 { continue; }
+        for (shop, &sub) in f.sellers.iter().zip(&totals) {
+            if sub < 0 {
+                continue;
+            }
             packages += 1;
             cost += sub + shop.fee(sub as i32) as i64;
         }
-        if packages > f.limit { return (None, winning); }
+        if packages > f.limit {
+            return (None, winning);
+        }
         best.cost = cost as i32;
-        best.takes.extend(f.market.iter().flat_map(|b| &b.offers).map(|x| (x.row.id, x.row.qty)));
+        best.takes.extend(
+            f.market
+                .iter()
+                .flat_map(|b| &b.offers)
+                .map(|x| (x.row.id, x.row.qty)),
+        );
     }
     (Some(best), winning)
 }
@@ -315,7 +385,10 @@ fn bound(shop: &Seller, units: &[Unit], pi: &[i64]) -> i64 {
     base += least.max(0);
     let paid = base + shop.under as i64 * SCALE;
     let target = shop.target as i64 * SCALE;
-    let free = base.max(target - credits).max(eighth + target / 8).max(quarter + target / 4);
+    let free = base
+        .max(target - credits)
+        .max(eighth + target / 8)
+        .max(quarter + target / 4);
     paid.min(free + shop.over as i64 * SCALE)
 }
 
@@ -347,7 +420,9 @@ impl Extras {
             }
             let mut j = o;
             for t in o + 1..keys.len() {
-                if keys[t] < keys[j] { j = t; }
+                if keys[t] < keys[j] {
+                    j = t;
+                }
             }
             keys.swap(o, j);
             self.ordered += 1;
@@ -359,7 +434,14 @@ impl Extras {
 // Minimize each tier independently. Fill the threshold from the cheapest
 // remaining reduced cost per cent, rounding rates down. The previous
 // marginal rate supplies a fast certificate when the shop is inactive.
-fn relax(shop: &Seller, units: &[Unit], pi: &[i64], extra: &mut Extras, gradient: &mut [f64], rate: &mut i64) -> i64 {
+fn relax(
+    shop: &Seller,
+    units: &[Unit],
+    pi: &[i64],
+    extra: &mut Extras,
+    gradient: &mut [f64],
+    rate: &mut i64,
+) -> i64 {
     let mut base = 0;
     let mut left = shop.target as i64;
     let mut least = INF;
@@ -386,7 +468,9 @@ fn relax(shop: &Seller, units: &[Unit], pi: &[i64], extra: &mut Extras, gradient
             extra.clear();
             for (i, u) in units.iter().enumerate() {
                 let dual = pi[u.k as usize];
-                if dual <= 0 { continue; }
+                if dual <= 0 {
+                    continue;
+                }
                 let diff = u.price as i64 * SCALE - dual;
                 if diff > 0 {
                     // Exact floor: the quotient is at most SCALE and at least
@@ -414,7 +498,9 @@ fn relax(shop: &Seller, units: &[Unit], pi: &[i64], extra: &mut Extras, gradient
     if delta < 0 && !screening {
         for u in units {
             let k = u.k as usize;
-            if u.price as i64 * SCALE <= pi[k] { gradient[k] -= u.qty as f64; }
+            if u.price as i64 * SCALE <= pi[k] {
+                gradient[k] -= u.qty as f64;
+            }
         }
         // Only this call can leave free below paid, so extra.keys[..used] are already ordered.
         if free < paid && left > 0 {
@@ -423,7 +509,9 @@ fn relax(shop: &Seller, units: &[Unit], pi: &[i64], extra: &mut Extras, gradient
                 let cost = u.price as i64 * u.qty as i64;
                 gradient[u.k as usize] -= left.min(cost) as f64 / u.price as f64;
                 left -= cost;
-                if left <= 0 { break; }
+                if left <= 0 {
+                    break;
+                }
             }
         }
     }
@@ -442,9 +530,13 @@ fn refine(f: &Compact, prices: &mut [i64], bounds: &mut Vec<i64>) -> i64 {
         let units = f.stock.of(s);
         let b = bound(shop, units, &ceiling);
         bounds.push(b);
-        if b >= 0 { continue; }
+        if b >= 0 {
+            continue;
+        }
         let mut rate = SCALE / 8;
-        if relax(shop, units, &ceiling, &mut extra, &mut gradient, &mut rate) >= 0 { continue; }
+        if relax(shop, units, &ceiling, &mut extra, &mut gradient, &mut rate) >= 0 {
+            continue;
+        }
         work += units.len();
         active.push((shop, units, rate));
     }
@@ -459,8 +551,9 @@ fn refine(f: &Compact, prices: &mut [i64], bounds: &mut Vec<i64>) -> i64 {
             gradient[k] = qty as f64;
             value += qty as i64 * p[k];
         }
-        for (shop,units,rate) in &mut active {
-            value = value.saturating_add(relax(shop, units, &p, &mut extra, &mut gradient, rate).min(0));
+        for (shop, units, rate) in &mut active {
+            value = value
+                .saturating_add(relax(shop, units, &p, &mut extra, &mut gradient, rate).min(0));
         }
         if value > lower {
             lower = value;
@@ -468,14 +561,18 @@ fn refine(f: &Compact, prices: &mut [i64], bounds: &mut Vec<i64>) -> i64 {
             stale = 0;
         } else {
             stale += 1;
-            if iter >= 20 && stale >= 10 { break; }
+            if iter >= 20 && stale >= 10 {
+                break;
+            }
         }
         let mut norm = 0f64;
         for (v, &g) in direction.iter_mut().zip(&gradient) {
             *v = 0.5 * *v + g;
             norm = norm.max(v.abs());
         }
-        if norm == 0.0 { break; }
+        if norm == 0.0 {
+            break;
+        }
         let step = 1.8 * SCALE as f64 / ((1.0 + iter as f64 * 0.18) * norm);
         for k in 0..p.len() {
             p[k] = (p[k] + (step * direction[k]).round() as i64).clamp(0, ceiling[k]);
@@ -489,7 +586,9 @@ fn refine(f: &Compact, prices: &mut [i64], bounds: &mut Vec<i64>) -> i64 {
 // witnesses one can accept all u copies without adding a package. This
 // exchange works for partial carts too and never assumes free shipping.
 fn prune_singles(m: &mut Market) {
-    if !m.shops.iter().any(|s| s.groups.len() == 1) { return; }
+    if !m.shops.iter().any(|s| s.groups.len() == 1) {
+        return;
+    }
     let mut witnesses: Vec<Vec<Vec<i64>>> = vec![Vec::new(); m.need.len()];
     for s in &m.shops {
         if let [g] = s.groups.as_slice() {
@@ -499,16 +598,25 @@ fn prune_singles(m: &mut Market) {
     for shop in &m.shops {
         for g in &shop.groups {
             let best = &mut witnesses[g.req];
-            if best.is_empty() { continue; }
+            if best.is_empty() {
+                continue;
+            }
             let mut sub = 0i64;
-            let mut prices = g.rows.iter().flat_map(|x| std::iter::repeat_n(x.price, x.qty));
+            let mut prices = g
+                .rows
+                .iter()
+                .flat_map(|x| std::iter::repeat_n(x.price, x.qty));
             let q = best.len();
             for (i, top) in best.iter_mut().enumerate() {
-                let Some(price) = prices.next() else { break; };
+                let Some(price) = prices.next() else {
+                    break;
+                };
                 sub += price as i64;
                 let cost = sub + shop.fee(sub as i32) as i64;
                 let cap = q - i;
-                if top.len() == cap && top[cap-1] <= cost { continue; }
+                if top.len() == cap && top[cap - 1] <= cost {
+                    continue;
+                }
                 let j = top.partition_point(|&v| v < cost);
                 top.insert(j, cost);
                 top.truncate(cap);
@@ -516,14 +624,22 @@ fn prune_singles(m: &mut Market) {
         }
     }
     m.shops.retain(|shop| {
-        let [g] = shop.groups.as_slice() else { return true; };
+        let [g] = shop.groups.as_slice() else {
+            return true;
+        };
         let best = &witnesses[g.req];
         let mut sub = 0i64;
-        let prices = g.rows.iter().flat_map(|x| std::iter::repeat_n(x.price, x.qty));
+        let prices = g
+            .rows
+            .iter()
+            .flat_map(|x| std::iter::repeat_n(x.price, x.qty));
         for (i, (top, price)) in best.iter().zip(prices).enumerate() {
             sub += price as i64;
-            let lower = (sub + shop.under as i64).min(sub.max(shop.target as i64) + shop.over as i64);
-            if top.len() < best.len() - i || lower <= top[best.len()-i-1] { return true; }
+            let lower =
+                (sub + shop.under as i64).min(sub.max(shop.target as i64) + shop.over as i64);
+            if top.len() < best.len() - i || lower <= top[best.len() - i - 1] {
+                return true;
+            }
         }
         false
     });
@@ -537,10 +653,15 @@ pub fn prepare(f: Compact) -> (Market, Vec<i64>, Option<Plan>) {
     let mut pi: Vec<_> = floors.iter().map(|&p| p as i64 * SCALE).collect();
     let mut row_buf = Vec::new();
     let shops = if let Some(best) = &plan {
-        let floor: i64 = f.market.iter().flat_map(|b| &b.offers).map(|x| x.row.price as i64 * x.row.qty as i64).sum();
+        let floor: i64 = f
+            .market
+            .iter()
+            .flat_map(|b| &b.offers)
+            .map(|x| x.row.price as i64 * x.row.qty as i64)
+            .sum();
         let units = f.need.iter().sum::<usize>() as i64;
         let premium = (5 * SCALE).min((best.cost as i64 - floor) * 2 * SCALE / (3 * units));
-        for (p,&winner) in pi.iter_mut().zip(&winning) {
+        for (p, &winner) in pi.iter_mut().zip(&winning) {
             *p = (*p + premium + winner as i64 * SCALE) / 2;
         }
         let mut bounds = Vec::with_capacity(f.sellers.len());
@@ -550,24 +671,43 @@ pub fn prepare(f: Compact) -> (Market, Vec<i64>, Option<Plan>) {
         let mut shops = Vec::new();
         for (s, shop) in f.sellers.iter().enumerate() {
             let units = f.stock.of(s);
-            if bounds[s] > gap || bound(shop, units, &pi) > gap { continue; }
-            if relax(shop, units, &pi, &mut extra, &mut [], &mut (SCALE / 8)) > gap { continue; }
+            if bounds[s] > gap || bound(shop, units, &pi) > gap {
+                continue;
+            }
+            if relax(shop, units, &pi, &mut extra, &mut [], &mut (SCALE / 8)) > gap {
+                continue;
+            }
             // Forcing a positive-cost copy adds at least its reduced cost
             // on top of the sum of all negative marginals, even if it earns
             // free shipping. Strict inequality keeps ties and the seed.
             // Prices ascend within a group, so the copies kept are a prefix.
-            let base: i64 = units.iter().map(|u| (u.price as i64 * SCALE - pi[u.k as usize]).min(0) * u.qty as i64).sum();
+            let base: i64 = units
+                .iter()
+                .map(|u| (u.price as i64 * SCALE - pi[u.k as usize]).min(0) * u.qty as i64)
+                .sum();
             let allowance = gap - base - shop.over as i64 * SCALE;
-            let shop = f.shop(s, &mut row_buf, |req, rows| rows.partition_point(|x| x.price as i64 * SCALE - pi[req] <= allowance));
-            if !shop.groups.is_empty() { shops.push(shop); }
+            let shop = f.shop(s, &mut row_buf, |req, rows| {
+                rows.partition_point(|x| x.price as i64 * SCALE - pi[req] <= allowance)
+            });
+            if !shop.groups.is_empty() {
+                shops.push(shop);
+            }
         }
         shops
     } else {
         refine(&f, &mut pi, &mut Vec::new());
-        (0..f.sellers.len()).map(|s| f.shop(s, &mut row_buf, |_, rows| rows.len())).collect()
+        (0..f.sellers.len())
+            .map(|s| f.shop(s, &mut row_buf, |_, rows| rows.len()))
+            .collect()
     };
-    let mut m = Market { shops, need: f.need, limit: f.limit };
-    for shop in &mut m.shops { trim(shop, &m.need); }
+    let mut m = Market {
+        shops,
+        need: f.need,
+        limit: f.limit,
+    };
+    for shop in &mut m.shops {
+        trim(shop, &m.need);
+    }
     prune_singles(&mut m);
     (m, pi, plan)
 }
@@ -583,7 +723,11 @@ struct CompactRow {
 impl CompactRow {
     #[inline]
     fn row(self) -> Row {
-        Row { id: self.id as usize, price: self.price, qty: self.qty as usize }
+        Row {
+            id: self.id as usize,
+            price: self.price,
+            qty: self.qty as usize,
+        }
     }
 }
 
@@ -601,13 +745,21 @@ impl SellerSubset {
         Self {
             raw_ids: Vec::new(),
             sellers: Vec::new(),
-            stock: Stock { units: Vec::new(), ends: vec![0] },
+            stock: Stock {
+                units: Vec::new(),
+                ends: vec![0],
+            },
             rows: Vec::new(),
             row_ends: vec![0],
         }
     }
 
-    fn shop(&self, li: usize, buf: &mut Vec<Row>, mut keep: impl FnMut(usize, &[Row]) -> usize) -> Shop {
+    fn shop(
+        &self,
+        li: usize,
+        buf: &mut Vec<Row>,
+        mut keep: impl FnMut(usize, &[Row]) -> usize,
+    ) -> Shop {
         let x = &self.sellers[li];
         let slice = &self.rows[self.row_ends[li]..self.row_ends[li + 1]];
         let mut groups = Vec::new();
@@ -622,10 +774,18 @@ impl SellerSubset {
             }
             let n = keep(req, buf);
             if n > 0 {
-                groups.push(Group { req, rows: buf[..n].to_vec() });
+                groups.push(Group {
+                    req,
+                    rows: buf[..n].to_vec(),
+                });
             }
         }
-        Shop { under: x.under, over: x.over, target: x.target, groups }
+        Shop {
+            under: x.under,
+            over: x.over,
+            target: x.target,
+            groups,
+        }
     }
 }
 
@@ -634,10 +794,19 @@ impl SellerSubset {
 /// exact need-capped `Stock` in ascending requirement order.
 fn collect_subset(f: &Large, ids: &[usize], map: &mut [i32]) -> SellerSubset {
     let n = ids.len();
-    if n == 0 { return SellerSubset::empty(); }
-    for (li, &id) in ids.iter().enumerate() { map[id] = li as i32; }
+    if n == 0 {
+        return SellerSubset::empty();
+    }
+    for (li, &id) in ids.iter().enumerate() {
+        map[id] = li as i32;
+    }
     let row_chunks = f.rows.as_chunks::<5>().0;
-    let req_info: Vec<(u16, i32)> = f.remap.iter().zip(f.demand).map(|(&k, &d)| (k as u16, d)).collect();
+    let req_info: Vec<(u16, i32)> = f
+        .remap
+        .iter()
+        .zip(f.demand)
+        .map(|(&k, &d)| (k as u16, d))
+        .collect();
     let mut counts = vec![0u32; n + 1];
     let mut hits: Vec<(u32, CompactRow)> = Vec::with_capacity((n * 32).min(row_chunks.len()));
     for r in row_chunks {
@@ -647,11 +816,21 @@ fn collect_subset(f: &Large, ids: &[usize], map: &mut [i32]) -> SellerSubset {
             let q = r[3].min(cap);
             if q > 0 {
                 counts[li as usize + 1] += 1;
-                hits.push((li as u32, CompactRow { price: r[2], id: r[4], req, qty: q as u8 }));
+                hits.push((
+                    li as u32,
+                    CompactRow {
+                        price: r[2],
+                        id: r[4],
+                        req,
+                        qty: q as u8,
+                    },
+                ));
             }
         }
     }
-    for &id in ids { map[id] = -1; }
+    for &id in ids {
+        map[id] = -1;
+    }
 
     let mut sum = 0u32;
     let mut row_ends = Vec::with_capacity(n + 1);
@@ -672,7 +851,11 @@ fn collect_subset(f: &Large, ids: &[usize], map: &mut [i32]) -> SellerSubset {
 
     let r_len = f.need.len();
     let use_bucket = r_len <= 256;
-    let mut by_req = if use_bucket { vec![0u32; r_len] } else { Vec::new() };
+    let mut by_req = if use_bucket {
+        vec![0u32; r_len]
+    } else {
+        Vec::new()
+    };
     let mut tmp: Vec<CompactRow> = Vec::new();
     let mut sellers = Vec::with_capacity(n);
     let mut stock_units: Vec<Unit> = Vec::with_capacity(total);
@@ -684,9 +867,13 @@ fn collect_subset(f: &Large, ids: &[usize], map: &mut [i32]) -> SellerSubset {
         if len > 1 {
             if use_bucket && len > 16 {
                 by_req.fill(0);
-                for r in slice.iter() { by_req[r.req as usize] += 1; }
+                for r in slice.iter() {
+                    by_req[r.req as usize] += 1;
+                }
                 let mut acc = 0u32;
-                for at in &mut by_req { (*at, acc) = (acc, acc + *at); }
+                for at in &mut by_req {
+                    (*at, acc) = (acc, acc + *at);
+                }
                 tmp.resize(len, CompactRow::default());
                 for &r in slice.iter() {
                     let slot = &mut by_req[r.req as usize];
@@ -699,15 +886,21 @@ fn collect_subset(f: &Large, ids: &[usize], map: &mut [i32]) -> SellerSubset {
                 while i < len {
                     let k = slice[i].req;
                     let mut next = i + 1;
-                    while next < len && slice[next].req == k { next += 1; }
+                    while next < len && slice[next].req == k {
+                        next += 1;
+                    }
                     let rlen = next - i;
                     if rlen == 2 {
-                        if (slice[i].price, slice[i].id as u32) > (slice[i + 1].price, slice[i + 1].id as u32) {
+                        if (slice[i].price, slice[i].id as u32)
+                            > (slice[i + 1].price, slice[i + 1].id as u32)
+                        {
                             slice.swap(i, i + 1);
                         }
                     } else if rlen > 2 {
                         // Prices are strictly positive on the non-general path.
-                        slice[i..next].sort_unstable_by_key(|r| ((r.price as u64) << 32) | (r.id as u32 as u64));
+                        slice[i..next].sort_unstable_by_key(|r| {
+                            ((r.price as u64) << 32) | (r.id as u32 as u64)
+                        });
                     }
                     i = next;
                 }
@@ -743,7 +936,10 @@ fn collect_subset(f: &Large, ids: &[usize], map: &mut [i32]) -> SellerSubset {
     SellerSubset {
         raw_ids: ids.to_vec(),
         sellers,
-        stock: Stock { units: stock_units, ends: stock_ends },
+        stock: Stock {
+            units: stock_units,
+            ends: stock_ends,
+        },
         rows,
         row_ends,
     }
@@ -757,7 +953,14 @@ fn materialize_one(f: &Large, id: usize, raw: &mut Vec<(u32, Row)>) -> Shop {
         if r[0] == target_id {
             let rq = r[1] as usize;
             let cap = f.demand[rq] as usize;
-            raw.push((f.remap[rq], Row { id: r[4] as usize, price: r[2], qty: (r[3] as usize).min(cap) }));
+            raw.push((
+                f.remap[rq],
+                Row {
+                    id: r[4] as usize,
+                    price: r[2],
+                    qty: (r[3] as usize).min(cap),
+                },
+            ));
         }
     }
     if raw.len() > 1 {
@@ -769,36 +972,70 @@ fn materialize_one(f: &Large, id: usize, raw: &mut Vec<(u32, Row)>) -> Shop {
     while i < len {
         let req = raw[i].0 as usize;
         let start = i;
-        while i < len && raw[i].0 as usize == req { i += 1; }
-        groups.push(Group { req, rows: raw[start..i].iter().map(|x| x.1).collect() });
+        while i < len && raw[i].0 as usize == req {
+            i += 1;
+        }
+        groups.push(Group {
+            req,
+            rows: raw[start..i].iter().map(|x| x.1).collect(),
+        });
     }
     let s = f.seller(id);
-    Shop { under: s.under, over: s.over, target: s.target, groups }
+    Shop {
+        under: s.under,
+        over: s.over,
+        target: s.target,
+        groups,
+    }
 }
 
-fn repair_rules(rules: &[i32], s: usize, shop_data: &Shop, basket: &mut [Basket], totals: &mut [i64]) {
-    let [under, over, target] = rules[3 * s..3 * s + 3] else { unreachable!() };
+fn repair_rules(
+    rules: &[i32],
+    s: usize,
+    shop_data: &Shop,
+    basket: &mut [Basket],
+    totals: &mut [i64],
+) {
+    let [under, over, target] = rules[3 * s..3 * s + 3] else {
+        unreachable!()
+    };
     let short = target as i64 - totals[s];
-    if totals[s] < 0 || short <= 0 { return; }
+    if totals[s] < 0 || short <= 0 {
+        return;
+    }
     let mut best = under as i64;
     let mut change = None;
     for g in &shop_data.groups {
         let req = g.req;
         let items = &basket[req].offers;
         for &row in &g.rows {
-            if row.price == 0 { continue; }
+            if row.price == 0 {
+                continue;
+            }
             let qty = (short as usize).div_ceil(row.price as usize);
-            if qty > row.qty { continue; }
-            let used = items.iter().find(|x| x.row.id == row.id).map_or(0, |x| x.row.qty);
-            if qty + used > row.qty { continue; }
+            if qty > row.qty {
+                continue;
+            }
+            let used = items
+                .iter()
+                .find(|x| x.row.id == row.id)
+                .map_or(0, |x| x.row.qty);
+            if qty + used > row.qty {
+                continue;
+            }
             for (i, x) in items.iter().enumerate() {
-                if x.shop == s || x.row.qty < qty { continue; }
-                let [ou, oo, ot] = rules[3 * x.shop..3 * x.shop + 3] else { unreachable!() };
+                if x.shop == s || x.row.qty < qty {
+                    continue;
+                }
+                let [ou, oo, ot] = rules[3 * x.shop..3 * x.shop + 3] else {
+                    unreachable!()
+                };
                 let other_fee = |sub: i32| if sub >= ot { oo } else { ou };
                 let old = totals[x.shop];
                 let new = old - qty as i64 * x.row.price as i64;
                 let fee = if new == 0 { 0 } else { other_fee(new as i32) };
-                let cost = (row.price - x.row.price) as i64 * qty as i64 + over as i64
+                let cost = (row.price - x.row.price) as i64 * qty as i64
+                    + over as i64
                     + (fee - other_fee(old as i32)) as i64;
                 if cost < best {
                     best = cost;
@@ -811,10 +1048,14 @@ fn repair_rules(rules: &[i32], s: usize, shop_data: &Shop, basket: &mut [Basket]
         let items = &mut basket[k].offers;
         let x = &mut items[i];
         totals[x.shop] -= x.row.price as i64 * row.qty as i64;
-        if totals[x.shop] == 0 { totals[x.shop] = -1; }
+        if totals[x.shop] == 0 {
+            totals[x.shop] = -1;
+        }
         totals[s] += row.price as i64 * row.qty as i64;
         x.row.qty -= row.qty;
-        if x.row.qty == 0 { items.remove(i); }
+        if x.row.qty == 0 {
+            items.remove(i);
+        }
         if let Some(x) = items.iter_mut().find(|x| x.row.id == row.id) {
             x.row.qty += row.qty;
         } else {
@@ -824,13 +1065,27 @@ fn repair_rules(rules: &[i32], s: usize, shop_data: &Shop, basket: &mut [Basket]
     }
 }
 
-fn finishing_shop_large(f: &Large, basket: &[Basket], selected: &[usize], missing: usize, map: &mut [i32]) -> Option<usize> {
+fn finishing_shop_large(
+    f: &Large,
+    basket: &[Basket],
+    selected: &[usize],
+    missing: usize,
+    map: &mut [i32],
+) -> Option<usize> {
     let row_chunks = f.rows.as_chunks::<5>().0;
-    let raw_left: Vec<i32> = (0..f.demand.len()).map(|rq| {
-        if f.demand[rq] <= 0 { return 0; }
-        let k = f.remap[rq] as usize;
-        if k < f.need.len() { (f.need[k] - basket[k].filled) as i32 } else { 0 }
-    }).collect();
+    let raw_left: Vec<i32> = (0..f.demand.len())
+        .map(|rq| {
+            if f.demand[rq] <= 0 {
+                return 0;
+            }
+            let k = f.remap[rq] as usize;
+            if k < f.need.len() {
+                (f.need[k] - basket[k].filled) as i32
+            } else {
+                0
+            }
+        })
+        .collect();
     let mut uncapped = vec![0usize; f.sellers];
     for r in row_chunks {
         let left = raw_left[r[1] as usize];
@@ -841,7 +1096,9 @@ fn finishing_shop_large(f: &Large, basket: &[Basket], selected: &[usize], missin
     let cands: Vec<usize> = (0..f.sellers)
         .filter(|&id| uncapped[id] >= missing && !selected.contains(&id))
         .collect();
-    if cands.is_empty() { return None; }
+    if cands.is_empty() {
+        return None;
+    }
     let sub = collect_subset(f, &cands, map);
     let mut best = None;
     for (li, &raw_id) in sub.raw_ids.iter().enumerate() {
@@ -857,7 +1114,9 @@ fn finishing_shop_large(f: &Large, basket: &[Basket], selected: &[usize], missin
         }
         if count == missing {
             let cost = spend + shop.fee(spend);
-            if best.is_none_or(|(price, _)| cost < price) { best = Some((cost, raw_id)); }
+            if best.is_none_or(|(price, _)| cost < price) {
+                best = Some((cost, raw_id));
+            }
         }
     }
     best.map(|(_, id)| id)
@@ -867,7 +1126,11 @@ fn finishing_shop_large(f: &Large, basket: &[Basket], selected: &[usize], missin
 /// uncapped opening gain beats their minimum reachable shipping fee (capped to
 /// the top 512), then collects their complete rows once and returns the
 /// `SellerSubset` so `refine` and `screen` reuse it without re-scanning.
-fn seed_large(f: &Large, floors: &[i32], map: &mut [i32]) -> (Option<Plan>, Vec<i32>, SellerSubset) {
+fn seed_large(
+    f: &Large,
+    floors: &[i32],
+    map: &mut [i32],
+) -> (Option<Plan>, Vec<i32>, SellerSubset) {
     const BLOCK: usize = 64;
     const CAP: usize = 512;
     let ceiling: Vec<_> = floors.iter().map(|x| x.saturating_add(15)).collect();
@@ -876,7 +1139,9 @@ fn seed_large(f: &Large, floors: &[i32], map: &mut [i32]) -> (Option<Plan>, Vec<
     for rq in 0..r_raw {
         if f.demand[rq] > 0 {
             let k = f.remap[rq] as usize;
-            if k < ceiling.len() { raw_ceil[rq] = ceiling[k]; }
+            if k < ceiling.len() {
+                raw_ceil[rq] = ceiling[k];
+            }
         }
     }
 
@@ -900,18 +1165,28 @@ fn seed_large(f: &Large, floors: &[i32], map: &mut [i32]) -> (Option<Plan>, Vec<
     let mut pos_cands: Vec<(i32, usize)> = Vec::new();
     for id in 0..f.sellers {
         let g = open_gain[id];
-        if g <= 0 { continue; }
-        let [under, over, target] = f.rules[3 * id..3 * id + 3] else { unreachable!() };
+        if g <= 0 {
+            continue;
+        }
+        let [under, over, target] = f.rules[3 * id..3 * id + 3] else {
+            unreachable!()
+        };
         let min_fee = if open_sub[id] >= target { over } else { under };
         let net = g - min_fee;
-        if net > 0 { pos_cands.push((net, id)); }
+        if net > 0 {
+            pos_cands.push((net, id));
+        }
     }
     if pos_cands.len() < 64 {
         pos_cands.clear();
         for id in 0..f.sellers {
             let g = open_gain[id];
-            if g <= 0 { continue; }
-            let [under, over, target] = f.rules[3 * id..3 * id + 3] else { unreachable!() };
+            if g <= 0 {
+                continue;
+            }
+            let [under, over, target] = f.rules[3 * id..3 * id + 3] else {
+                unreachable!()
+            };
             let min_fee = if open_sub[id] >= target { over } else { under };
             pos_cands.push((g - min_fee, id));
         }
@@ -940,7 +1215,10 @@ fn seed_large(f: &Large, floors: &[i32], map: &mut [i32]) -> (Option<Plan>, Vec<
     let mut row_buf = Vec::new();
     let mut raw_buf = Vec::new();
     let mut winning = floors.to_vec();
-    let mut best = Plan { cost: i32::MAX, ..Plan::default() };
+    let mut best = Plan {
+        cost: i32::MAX,
+        ..Plan::default()
+    };
     let mut missing = f.need.iter().sum::<usize>();
     for round in 0..f.limit.min(12) {
         let mut from_sub: Option<usize> = None;
@@ -955,13 +1233,19 @@ fn seed_large(f: &Large, floors: &[i32], map: &mut [i32]) -> (Option<Plan>, Vec<
             let mut pick_li = None;
             let mut best_gain = -INF;
             for (b, top) in blocks.iter_mut().enumerate() {
-                if *top <= best_gain { continue; }
+                if *top <= best_gain {
+                    continue;
+                }
                 let end = (b * BLOCK + BLOCK).min(upper.len());
                 *top = -INF;
                 for li in b * BLOCK..end {
                     if upper[li] > best_gain {
                         let units = sub.stock.of(li);
-                        let (gain, spend) = if round == 0 { opening(units, &ceiling) } else { savings(units, &slots, &start) };
+                        let (gain, spend) = if round == 0 {
+                            opening(units, &ceiling)
+                        } else {
+                            savings(units, &slots, &start)
+                        };
                         if gain == 0 {
                             upper[li] = -INF;
                             continue;
@@ -977,11 +1261,18 @@ fn seed_large(f: &Large, floors: &[i32], map: &mut [i32]) -> (Option<Plan>, Vec<
                     *top = (*top).max(upper[li]);
                 }
             }
-            if missing == 0 && best_gain <= 0 { break; }
+            if missing == 0 && best_gain <= 0 {
+                break;
+            }
             from_sub = pick_li;
-            pick_li.map(|li| { upper[li] = -INF; sub.raw_ids[li] })
+            pick_li.map(|li| {
+                upper[li] = -INF;
+                sub.raw_ids[li]
+            })
         };
-        let Some(raw_id) = pick else { break; };
+        let Some(raw_id) = pick else {
+            break;
+        };
         selected.push(raw_id);
         let shop = if let Some(li) = from_sub {
             sub.shop(li, &mut row_buf, |_, rows| rows.len())
@@ -995,8 +1286,12 @@ fn seed_large(f: &Large, floors: &[i32], map: &mut [i32]) -> (Option<Plan>, Vec<
             missing -= b.filled - old;
         }
         selected_shops.push(shop);
-        if missing != 0 { continue; }
-        for &j in &selected { totals[j] = -1; }
+        if missing != 0 {
+            continue;
+        }
+        for &j in &selected {
+            totals[j] = -1;
+        }
         for b in &basket {
             for x in &b.offers {
                 let spend = &mut totals[x.shop];
@@ -1009,17 +1304,22 @@ fn seed_large(f: &Large, floors: &[i32], map: &mut [i32]) -> (Option<Plan>, Vec<
         let mut cost = 0;
         for &j in &selected {
             let spend = totals[j];
-            if spend >= 0 { cost += spend + f.seller(j).fee(spend as i32) as i64; }
+            if spend >= 0 {
+                cost += spend + f.seller(j).fee(spend as i32) as i64;
+            }
         }
         if cost < best.cost as i64 {
             best.cost = cost as i32;
             best.takes.clear();
             for (k, b) in basket.iter().enumerate() {
                 winning[k] = b.marginal();
-                best.takes.extend(b.offers.iter().map(|x| (x.row.id, x.row.qty)));
+                best.takes
+                    .extend(b.offers.iter().map(|x| (x.row.id, x.row.qty)));
             }
         }
-        if round >= 5 && cost > best.cost as i64 { break; }
+        if round >= 5 && cost > best.cost as i64 {
+            break;
+        }
     }
     if best.cost == i32::MAX {
         for x in f.market.iter().flat_map(|b| &b.offers) {
@@ -1029,18 +1329,33 @@ fn seed_large(f: &Large, floors: &[i32], map: &mut [i32]) -> (Option<Plan>, Vec<
         let mut packages = 0;
         let mut cost = 0;
         for (id, &spend) in totals.iter().enumerate() {
-            if spend < 0 { continue; }
+            if spend < 0 {
+                continue;
+            }
             packages += 1;
             cost += spend + f.seller(id).fee(spend as i32) as i64;
         }
-        if packages > f.limit { return (None, winning, sub); }
+        if packages > f.limit {
+            return (None, winning, sub);
+        }
         best.cost = cost as i32;
-        best.takes.extend(f.market.iter().flat_map(|b| &b.offers).map(|x| (x.row.id, x.row.qty)));
+        best.takes.extend(
+            f.market
+                .iter()
+                .flat_map(|b| &b.offers)
+                .map(|x| (x.row.id, x.row.qty)),
+        );
     }
     (Some(best), winning, sub)
 }
 
-fn refine_refs<'a>(items: &[(&'a Seller, &'a [Unit])], need: &[usize], prices: &mut [i64], ceiling: &[i64], bounds: &mut Vec<i64>) -> i64 {
+fn refine_refs<'a>(
+    items: &[(&'a Seller, &'a [Unit])],
+    need: &[usize],
+    prices: &mut [i64],
+    ceiling: &[i64],
+    bounds: &mut Vec<i64>,
+) -> i64 {
     let mut active = Vec::new();
     let mut work = 0;
     let mut gradient = vec![0.0; prices.len()];
@@ -1048,9 +1363,13 @@ fn refine_refs<'a>(items: &[(&'a Seller, &'a [Unit])], need: &[usize], prices: &
     for &(shop, units) in items {
         let b = bound(shop, units, ceiling);
         bounds.push(b);
-        if b >= 0 { continue; }
+        if b >= 0 {
+            continue;
+        }
         let mut rate = SCALE / 8;
-        if relax(shop, units, ceiling, &mut extra, &mut gradient, &mut rate) >= 0 { continue; }
+        if relax(shop, units, ceiling, &mut extra, &mut gradient, &mut rate) >= 0 {
+            continue;
+        }
         work += units.len();
         active.push((shop, units, rate));
     }
@@ -1066,7 +1385,8 @@ fn refine_refs<'a>(items: &[(&'a Seller, &'a [Unit])], need: &[usize], prices: &
             value += qty as i64 * p[k];
         }
         for (shop, units, rate) in &mut active {
-            value = value.saturating_add(relax(shop, units, &p, &mut extra, &mut gradient, rate).min(0));
+            value = value
+                .saturating_add(relax(shop, units, &p, &mut extra, &mut gradient, rate).min(0));
         }
         if value > lower {
             lower = value;
@@ -1074,14 +1394,18 @@ fn refine_refs<'a>(items: &[(&'a Seller, &'a [Unit])], need: &[usize], prices: &
             stale = 0;
         } else {
             stale += 1;
-            if iter >= 20 && stale >= 10 { break; }
+            if iter >= 20 && stale >= 10 {
+                break;
+            }
         }
         let mut norm = 0f64;
         for (v, &g) in direction.iter_mut().zip(&gradient) {
             *v = 0.5 * *v + g;
             norm = norm.max(v.abs());
         }
-        if norm == 0.0 { break; }
+        if norm == 0.0 {
+            break;
+        }
         let step = 1.8 * SCALE as f64 / ((1.0 + iter as f64 * 0.18) * norm);
         for k in 0..p.len() {
             p[k] = (p[k] + (step * direction[k]).round() as i64).clamp(0, ceiling[k]);
@@ -1102,7 +1426,11 @@ fn stream_bounds(f: &Large, ceiling: &[i64]) -> Vec<i64> {
 
     if max_c <= (i32::MAX as i64 / 4) * 256 {
         #[derive(Clone, Copy, Default)]
-        struct Acc32 { base: i32, eighth: i32, quarter: i32 }
+        struct Acc32 {
+            base: i32,
+            eighth: i32,
+            quarter: i32,
+        }
         let mut c256 = vec![0i32; r_raw];
         let mut max_p4 = vec![0i32; r_raw];
         for rq in 0..r_raw {
@@ -1119,21 +1447,35 @@ fn stream_bounds(f: &Large, ceiling: &[i64]) -> Vec<i64> {
         for r in row_chunks {
             let rq = r[1] as usize;
             let price = r[2];
-            if price >= max_p4[rq] { continue; }
+            if price >= max_p4[rq] {
+                continue;
+            }
             let qty = r[3].min(f.demand[rq]);
-            if qty <= 0 { continue; }
+            if qty <= 0 {
+                continue;
+            }
             let d = price * 256 - c256[rq];
             let a = &mut acc[r[0] as usize];
-            if d < 0 { a.base = a.base.saturating_add(d.saturating_mul(qty)); }
+            if d < 0 {
+                a.base = a.base.saturating_add(d.saturating_mul(qty));
+            }
             let d8 = d - price * 32;
-            if d8 < 0 { a.eighth = a.eighth.saturating_add(d8.saturating_mul(qty)); }
+            if d8 < 0 {
+                a.eighth = a.eighth.saturating_add(d8.saturating_mul(qty));
+            }
             let d4 = d - price * 64;
-            if d4 < 0 { a.quarter = a.quarter.saturating_add(d4.saturating_mul(qty)); }
+            if d4 < 0 {
+                a.quarter = a.quarter.saturating_add(d4.saturating_mul(qty));
+            }
         }
         for id in 0..f.sellers {
-            if f.has_row[id] == 0 { continue; }
+            if f.has_row[id] == 0 {
+                continue;
+            }
             let a = &acc[id];
-            let [under, over, target] = f.rules[3 * id..3 * id + 3] else { unreachable!() };
+            let [under, over, target] = f.rules[3 * id..3 * id + 3] else {
+                unreachable!()
+            };
             let base = a.base as i64 * 256;
             let paid = base + under as i64 * SCALE;
             out[id] = if target == 0 {
@@ -1148,7 +1490,11 @@ fn stream_bounds(f: &Large, ceiling: &[i64]) -> Vec<i64> {
         }
     } else {
         #[derive(Clone, Copy, Default)]
-        struct Acc64 { base: i64, eighth: i64, quarter: i64 }
+        struct Acc64 {
+            base: i64,
+            eighth: i64,
+            quarter: i64,
+        }
         let mut c_raw = vec![0i64; r_raw];
         let mut max_p4 = vec![0i64; r_raw];
         for rq in 0..r_raw {
@@ -1157,7 +1503,11 @@ fn stream_bounds(f: &Large, ceiling: &[i64]) -> Vec<i64> {
                 if k < ceiling.len() {
                     let c = ceiling[k];
                     c_raw[rq] = c;
-                    max_p4[rq] = if c > 0 { (c as u64 * 4).div_ceil((3 * SCALE) as u64) as i64 } else { 0 };
+                    max_p4[rq] = if c > 0 {
+                        (c as u64 * 4).div_ceil((3 * SCALE) as u64) as i64
+                    } else {
+                        0
+                    };
                 }
             }
         }
@@ -1165,30 +1515,42 @@ fn stream_bounds(f: &Large, ceiling: &[i64]) -> Vec<i64> {
         for r in row_chunks {
             let rq = r[1] as usize;
             let price = r[2] as i64;
-            if price >= max_p4[rq] { continue; }
+            if price >= max_p4[rq] {
+                continue;
+            }
             let qty = r[3].min(f.demand[rq]) as i64;
-            if qty <= 0 { continue; }
+            if qty <= 0 {
+                continue;
+            }
             let d = price * SCALE - c_raw[rq];
             let a = &mut acc[r[0] as usize];
-            if d < 0 { a.base = a.base.saturating_add(d.saturating_mul(qty)); }
+            if d < 0 {
+                a.base = a.base.saturating_add(d.saturating_mul(qty));
+            }
             let d8 = d - price * (SCALE / 8);
-            if d8 < 0 { a.eighth = a.eighth.saturating_add(d8.saturating_mul(qty)); }
+            if d8 < 0 {
+                a.eighth = a.eighth.saturating_add(d8.saturating_mul(qty));
+            }
             let d4 = d - price * (SCALE / 4);
-            if d4 < 0 { a.quarter = a.quarter.saturating_add(d4.saturating_mul(qty)); }
+            if d4 < 0 {
+                a.quarter = a.quarter.saturating_add(d4.saturating_mul(qty));
+            }
         }
         for id in 0..f.sellers {
-            if f.has_row[id] == 0 { continue; }
+            if f.has_row[id] == 0 {
+                continue;
+            }
             let a = &acc[id];
-            let [under, over, target] = f.rules[3 * id..3 * id + 3] else { unreachable!() };
+            let [under, over, target] = f.rules[3 * id..3 * id + 3] else {
+                unreachable!()
+            };
             let base = a.base;
             let paid = base + under as i64 * SCALE;
             out[id] = if target == 0 {
                 paid
             } else {
                 let t = target as i64 * SCALE;
-                let free = base
-                    .max(a.eighth + t / 8)
-                    .max(a.quarter + t / 4);
+                let free = base.max(a.eighth + t / 8).max(a.quarter + t / 4);
                 paid.min(free + over as i64 * SCALE)
             };
         }
@@ -1203,7 +1565,12 @@ pub fn prepare_large(f: Large) -> (Market, Vec<i64>, Option<Plan>) {
     let mut pi: Vec<_> = floors.iter().map(|&p| p as i64 * SCALE).collect();
     let mut row_buf = Vec::new();
     let shops = if let Some(best) = &plan {
-        let floor: i64 = f.market.iter().flat_map(|b| &b.offers).map(|x| x.row.price as i64 * x.row.qty as i64).sum();
+        let floor: i64 = f
+            .market
+            .iter()
+            .flat_map(|b| &b.offers)
+            .map(|x| x.row.price as i64 * x.row.qty as i64)
+            .sum();
         let units = f.need.iter().sum::<usize>() as i64;
         let premium = (5 * SCALE).min((best.cost as i64 - floor) * 2 * SCALE / (3 * units));
         for (p, &winner) in pi.iter_mut().zip(&winning) {
@@ -1214,10 +1581,16 @@ pub fn prepare_large(f: Large) -> (Market, Vec<i64>, Option<Plan>) {
 
         // Reuse `seed_sub` for any active or screen seller already collected.
         let mut seed_pos = vec![-1i32; f.sellers];
-        for (li, &id) in seed_sub.raw_ids.iter().enumerate() { seed_pos[id] = li as i32; }
+        for (li, &id) in seed_sub.raw_ids.iter().enumerate() {
+            seed_pos[id] = li as i32;
+        }
 
         let active_ids: Vec<usize> = (0..f.sellers).filter(|&id| approx[id] < 0).collect();
-        let miss_active_ids: Vec<usize> = active_ids.iter().copied().filter(|&id| seed_pos[id] < 0).collect();
+        let miss_active_ids: Vec<usize> = active_ids
+            .iter()
+            .copied()
+            .filter(|&id| seed_pos[id] < 0)
+            .collect();
         let miss_active_sub = collect_subset(&f, &miss_active_ids, &mut map);
 
         // Locate each active seller as (from_seed, local_index).
@@ -1232,10 +1605,13 @@ pub fn prepare_large(f: Large) -> (Market, Vec<i64>, Option<Plan>) {
                 mi += 1;
             }
         }
-        let active_refs: Vec<(&Seller, &[Unit])> = active_loc.iter().map(|&(in_seed, li)| {
-            let sub = if in_seed { &seed_sub } else { &miss_active_sub };
-            (&sub.sellers[li], sub.stock.of(li))
-        }).collect();
+        let active_refs: Vec<(&Seller, &[Unit])> = active_loc
+            .iter()
+            .map(|&(in_seed, li)| {
+                let sub = if in_seed { &seed_sub } else { &miss_active_sub };
+                (&sub.sellers[li], sub.stock.of(li))
+            })
+            .collect();
         let mut active_bounds = Vec::with_capacity(active_ids.len());
         let lower = refine_refs(&active_refs, &f.need, &mut pi, &ceiling, &mut active_bounds);
         let gap = best.cost as i64 * SCALE - lower;
@@ -1243,7 +1619,11 @@ pub fn prepare_large(f: Large) -> (Market, Vec<i64>, Option<Plan>) {
         let extra_ids: Vec<usize> = (0..f.sellers)
             .filter(|&id| approx[id] >= 0 && approx[id] <= gap)
             .collect();
-        let miss_extra_ids: Vec<usize> = extra_ids.iter().copied().filter(|&id| seed_pos[id] < 0).collect();
+        let miss_extra_ids: Vec<usize> = extra_ids
+            .iter()
+            .copied()
+            .filter(|&id| seed_pos[id] < 0)
+            .collect();
         let miss_extra_sub = collect_subset(&f, &miss_extra_ids, &mut map);
 
         let mut extra = Extras::default();
@@ -1254,17 +1634,28 @@ pub fn prepare_large(f: Large) -> (Market, Vec<i64>, Option<Plan>) {
         let mut check_and_push = |sub: &SellerSubset, li: usize, pre_bound: Option<i64>| {
             let shop = &sub.sellers[li];
             let units = sub.stock.of(li);
-            if pre_bound.is_some_and(|b| b > gap) || bound(shop, units, &pi) > gap { return; }
-            if relax(shop, units, &pi, &mut extra, &mut [], &mut (SCALE / 8)) > gap { return; }
-            let base: i64 = units.iter().map(|u| (u.price as i64 * SCALE - pi[u.k as usize]).min(0) * u.qty as i64).sum();
+            if pre_bound.is_some_and(|b| b > gap) || bound(shop, units, &pi) > gap {
+                return;
+            }
+            if relax(shop, units, &pi, &mut extra, &mut [], &mut (SCALE / 8)) > gap {
+                return;
+            }
+            let base: i64 = units
+                .iter()
+                .map(|u| (u.price as i64 * SCALE - pi[u.k as usize]).min(0) * u.qty as i64)
+                .sum();
             let allowance = gap - base - shop.over as i64 * SCALE;
-            let shop = sub.shop(li, &mut row_buf, |req, rows| rows.partition_point(|x| x.price as i64 * SCALE - pi[req] <= allowance));
-            if !shop.groups.is_empty() { shops.push(shop); }
+            let shop = sub.shop(li, &mut row_buf, |req, rows| {
+                rows.partition_point(|x| x.price as i64 * SCALE - pi[req] <= allowance)
+            });
+            if !shop.groups.is_empty() {
+                shops.push(shop);
+            }
         };
         // Merge active and extra candidates in ascending raw seller order.
         while ai < active_ids.len() || ei < extra_ids.len() {
-            let take_active = ei == extra_ids.len()
-                || (ai < active_ids.len() && active_ids[ai] < extra_ids[ei]);
+            let take_active =
+                ei == extra_ids.len() || (ai < active_ids.len() && active_ids[ai] < extra_ids[ei]);
             if take_active {
                 let (in_seed, li) = active_loc[ai];
                 let sub = if in_seed { &seed_sub } else { &miss_active_sub };
@@ -1286,12 +1677,22 @@ pub fn prepare_large(f: Large) -> (Market, Vec<i64>, Option<Plan>) {
         let all_ids: Vec<usize> = (0..f.sellers).filter(|&id| f.has_row[id] != 0).collect();
         let all_sub = collect_subset(&f, &all_ids, &mut map);
         let ceiling: Vec<_> = pi.iter().map(|p| p + 4 * SCALE).collect();
-        let refs: Vec<(&Seller, &[Unit])> = (0..all_ids.len()).map(|li| (&all_sub.sellers[li], all_sub.stock.of(li))).collect();
+        let refs: Vec<(&Seller, &[Unit])> = (0..all_ids.len())
+            .map(|li| (&all_sub.sellers[li], all_sub.stock.of(li)))
+            .collect();
         refine_refs(&refs, &f.need, &mut pi, &ceiling, &mut Vec::new());
-        (0..all_ids.len()).map(|li| all_sub.shop(li, &mut row_buf, |_, rows| rows.len())).collect()
+        (0..all_ids.len())
+            .map(|li| all_sub.shop(li, &mut row_buf, |_, rows| rows.len()))
+            .collect()
     };
-    let mut m = Market { shops, need: f.need, limit: f.limit };
-    for shop in &mut m.shops { trim(shop, &m.need); }
+    let mut m = Market {
+        shops,
+        need: f.need,
+        limit: f.limit,
+    };
+    for shop in &mut m.shops {
+        trim(shop, &m.need);
+    }
     prune_singles(&mut m);
     (m, pi, plan)
 }

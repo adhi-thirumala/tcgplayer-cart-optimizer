@@ -66,11 +66,7 @@ export function OptionsPanel({ options, optimizer, disabled }: { options: SolveO
         </fieldset>
         <div style={{ flexBasis: '100%' }}>
           <label className="lock">
-            <input
-              type="checkbox"
-              checked={options.includeDirect}
-              onChange={(e) => update({ includeDirect: e.currentTarget.checked })}
-            />
+            <input type="checkbox" checked={options.includeDirect} onChange={(e) => update({ includeDirect: e.currentTarget.checked })} />
             Include TCGplayer Direct ($50 free shipping)
           </label>
         </div>

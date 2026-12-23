@@ -19,7 +19,11 @@ const REMINDERS = [
   /pok[eé]mon (ex|v|vmax|vstar|gx) rule:[^.]*\.?/g,
 ];
 
-const stripAccents = (text: string) => text.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const stripAccents = (text: string) =>
+  text
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
 
 /** Lowercase with accents and punctuation removed, so "Pokémon" matches "Pokemon". */
 function canonical(text: string): string {
@@ -79,7 +83,12 @@ export function dexKey(card: DexCard): string | null {
     canonical(card.stage ?? ''),
     (card.types ?? []).map(canonical).sort(),
     abilities.map((a) => [canonical(a.type ?? ''), canonical(a.name), canonicalRules(a.effect ?? '')]),
-    attacks.map((a) => [(a.cost ?? []).map(canonical), canonical(a.name), canonical(String(a.damage ?? '')), canonicalRules(a.effect ?? '')]),
+    attacks.map((a) => [
+      (a.cost ?? []).map(canonical),
+      canonical(a.name),
+      canonical(String(a.damage ?? '')),
+      canonicalRules(a.effect ?? ''),
+    ]),
     stats(card.weaknesses),
     stats(card.resistances),
     card.retreat ?? null,
@@ -172,7 +181,11 @@ export const buildRequirements = Effect.fn('buildRequirements')(function* <E>(
   const names = [...new Set(cartProducts.filter((p) => !pinned.has(p.productId)).map((p) => p.cardName))];
   const fetchAllSearches = Effect.forEach(
     names,
-    (name) => source.searchProducts(name).pipe(Effect.orElseSucceed((): readonly Product[] => []), Effect.map((results) => [name, results] as const)),
+    (name) =>
+      source.searchProducts(name).pipe(
+        Effect.orElseSucceed((): readonly Product[] => []),
+        Effect.map((results) => [name, results] as const),
+      ),
     { concurrency: 'unbounded' },
   );
   const fetchDexBatch =

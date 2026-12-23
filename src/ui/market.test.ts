@@ -1,13 +1,23 @@
-import { expect, it } from '@effect/vitest';
+import { expect, it } from '@/effect-test';
 import { DEFAULT_SOLVE_OPTIONS as options, type Listing, ProductId, SellerId, SellerKey, Sku } from '@/core/domain';
 import { Market } from './market';
 
 const a = ProductId.make(1);
 const b = ProductId.make(2);
 const row: Listing = {
-  listingId: 1, productId: a, sku: Sku.make(1), sellerId: SellerId.make(1), sellerKey: SellerKey.make('shop'),
-  sellerName: 'Shop', price: 1, quantity: 1, condition: 'Near Mint', printing: 'Normal', direct: false,
-  directStock: 0, customListingKey: null,
+  listingId: 1,
+  productId: a,
+  sku: Sku.make(1),
+  sellerId: SellerId.make(1),
+  sellerKey: SellerKey.make('shop'),
+  sellerName: 'Shop',
+  price: 1,
+  quantity: 1,
+  condition: 'Near Mint',
+  printing: 'Normal',
+  direct: false,
+  directStock: 0,
+  customListingKey: null,
 };
 
 it('narrows a snapshot without requests and refetches only uncovered products', () => {

@@ -1,6 +1,6 @@
 # TCGplayer Cart Optimizer
 
-A Chrome and Firefox extension that rebuilds your TCGplayer cart for the lowest total price,
+A Chrome and Firefox extension (including Firefox for Android 142+) that rebuilds your TCGplayer cart for the lowest total price,
 shipping included. Most sellers charge $1.49 under a $5 subtotal and ship free above it, so buying
 a whole cart from a few sellers usually costs far less than buying each card at its lowest price.
 
@@ -76,17 +76,24 @@ stops its requests and its solver worker.
 
 ## Development
 
-Requires Node 20+, pnpm and a stable Rust toolchain with the WebAssembly target.
+This repo has a Nix flake. Run `nix develop` or `direnv allow` to get Bun, Rust with the
+`wasm32-unknown-unknown` target, mold and clang.
 
 ```sh
-rustup target add wasm32-unknown-unknown
-pnpm install
-pnpm solver         # rebuild after changing Rust while the dev server is running
-pnpm dev            # Chrome with the extension loaded and hot reload
-pnpm dev:firefox    # Firefox
-pnpm test           # unit tests
-pnpm compile        # type-check
+bun install
+bun run solver         # rebuild after changing Rust while the dev server is running
+bun run dev            # Chrome with the extension loaded and hot reload
+bun run dev:firefox    # Firefox
+bun test               # unit tests
+bun run compile        # type-check with tsrs --fast
+bun run lint           # oxlint
+bun run format         # oxfmt + cargo fmt
+bun run format:check   # oxfmt --check + cargo fmt --check
 ```
+
+The Rust release profile uses fat LTO with a single codegen unit. The wasm solver links with
+rust-lld; native builds (`cargo test --release`) use mold or lld through `solver/linker.sh`
+(provided by the Nix devShell).
 
 `scripts/check-fixture.ts` re-solves a captured market snapshot (kept out of git in
 `.local-fixtures/`) and checks the totals against an independent PuLP/CBC model:
@@ -107,14 +114,14 @@ natively in `solver/` (`CART_TRACE=1` prints phase timings).
 `lean proofs/CartBounds.lean` checks the mathematical pruning rules with Lean 4.19.0
 and its standard library. This verifies the bounds, not the Rust implementation
 or HiGHS. `cargo test --release` in `solver/` compares the solver with exhaustive search
-on small random markets, alone and as a team; `pnpm test` compares it with a monolithic HiGHS
-model, and a team on Node threads with a single solver.
+on small random markets, alone and as a team; `bun test` compares it with a monolithic HiGHS
+model, and a team on Bun worker threads with a single solver.
 
 ## Building and publishing
 
 ```sh
-pnpm zip            # .output/tcgplayer-cart-optimizer-<version>-chrome.zip
-pnpm zip:firefox    # .output/…-firefox.zip and …-sources.zip (AMO wants the sources)
+bun run zip            # .output/tcgplayer-cart-optimizer-<version>-chrome.zip
+bun run zip:firefox    # .output/…-firefox.zip and …-sources.zip (AMO wants the sources)
 ```
 
 Bump `version` in `package.json` before every store upload; both stores reject a version they have
@@ -141,7 +148,7 @@ already seen.
 1. Sign in at the [Add-on Developer Hub](https://addons.mozilla.org/developers/) (free).
 2. **Submit a New Add-on** → *On this site* → upload the Firefox zip.
 3. When asked about source code, answer **yes** and upload the `-sources.zip` (the build is
-   bundled/minified, so reviewers rebuild it with `pnpm install && pnpm zip:firefox`).
+   bundled/minified, so reviewers rebuild it with `bun install && bun run zip:firefox`).
 4. Listing: summary, description with the source link, *Shopping* category, license
    **GNU Affero General Public License v3.0**, screenshots. Data collection is already declared
    as none in the manifest.

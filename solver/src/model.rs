@@ -24,7 +24,11 @@ pub struct Shop {
 
 impl Shop {
     pub fn fee(&self, subtotal: i32) -> i32 {
-        if subtotal >= self.target { self.over } else { self.under }
+        if subtotal >= self.target {
+            self.over
+        } else {
+            self.under
+        }
     }
 }
 
@@ -46,7 +50,11 @@ pub struct Seller {
 
 impl Seller {
     pub fn fee(&self, subtotal: i32) -> i32 {
-        if subtotal >= self.target { self.over } else { self.under }
+        if subtotal >= self.target {
+            self.over
+        } else {
+            self.under
+        }
     }
 }
 
@@ -89,7 +97,9 @@ pub struct Basket {
 
 impl Basket {
     pub fn add_row(&mut self, shop: usize, row: Row, q: usize) {
-        if self.filled == q && self.marginal() <= row.price { return; }
+        if self.filled == q && self.marginal() <= row.price {
+            return;
+        }
         let i = self.offers.partition_point(|x| x.row.price <= row.price);
         self.offers.insert(i, Offer { shop, row });
         self.filled += row.qty;
@@ -108,7 +118,9 @@ impl Basket {
 
     pub fn add(&mut self, shop: usize, rows: &[Row], q: usize) {
         for &row in rows {
-            if self.filled == q && self.marginal() <= row.price { break; }
+            if self.filled == q && self.marginal() <= row.price {
+                break;
+            }
             self.add_row(shop, row, q);
         }
     }

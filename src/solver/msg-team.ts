@@ -1,11 +1,4 @@
-import {
-  clock,
-  STAGE_DONE_PROVEN,
-  STAGE_DONE_UNPROVEN,
-  STAGE_REFINE,
-  STAGE_RESIDUAL,
-  STAGE_ROUND,
-} from './bridge';
+import { clock, STAGE_DONE_PROVEN, STAGE_DONE_UNPROVEN, STAGE_REFINE, STAGE_RESIDUAL, STAGE_ROUND } from './bridge';
 import type { KernelEvent, SolveJob, StagedMessage, StagedReply } from './solve';
 
 export interface MsgWorker {
@@ -231,8 +224,7 @@ export async function runMessageTeam(
         // Split aggressively only when the queue is running dry so stragglers feed idle workers;
         // while plenty of seeds remain, use an 8 ms quantum to avoid premature stack teardown
         // while still refreshing `globalBest` regularly on deep trees.
-        const quantumMs =
-          fixedQuantum !== undefined ? fixedQuantum : rem === 0 ? 2.5 : rem < pool.length ? 4 : 8;
+        const quantumMs = fixedQuantum !== undefined ? fixedQuantum : rem === 0 ? 2.5 : rem < pool.length ? 4 : 8;
         const slopesWords = latestSlopes.length;
         const input = new Int32Array(3 + item.path.length + slopesWords + item.part.length);
         let o = 0;
@@ -247,12 +239,7 @@ export async function runMessageTeam(
 
         inFlight++;
         if (stats) stats.chunks++;
-        ask(
-          slot,
-          { _tag: 'RunChunk', input, best: globalBest, deadline: residualDeadline, quantumMs },
-          'ChunkDone',
-          [input.buffer],
-        ).then(
+        ask(slot, { _tag: 'RunChunk', input, best: globalBest, deadline: residualDeadline, quantumMs }, 'ChunkDone', [input.buffer]).then(
           (res) => {
             inFlight--;
             if (!res.ok) {
@@ -340,10 +327,7 @@ export async function runMessageTeam(
         for (const f of followerSlots) {
           f.worker.send({ _tag: 'LoadMarket', market, modes });
         }
-        await Promise.all([
-          ask(leaderSlot, { _tag: 'StageRefine', deadline }, 'RefineDone'),
-          runRoundPool(followerSlots, modes, deadline),
-        ]);
+        await Promise.all([ask(leaderSlot, { _tag: 'StageRefine', deadline }, 'RefineDone'), runRoundPool(followerSlots, modes, deadline)]);
         stage = await ask(leaderSlot, { _tag: 'StageAfterRefine', best: globalBest, deadline }, 'Stage');
         continue;
       }

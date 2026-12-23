@@ -73,8 +73,20 @@ const cardKey = (id: string) => `local:tcgdex:${id}` as const;
 
 // Persistent wire format: append fields only. The storage key already carries the id.
 const fields = [
-  'localId', 'name', 'category', 'hp', 'types', 'stage', 'abilities', 'attacks', 'weaknesses',
-  'resistances', 'retreat', 'trainerType', 'energyType', 'effect',
+  'localId',
+  'name',
+  'category',
+  'hp',
+  'types',
+  'stage',
+  'abilities',
+  'attacks',
+  'weaknesses',
+  'resistances',
+  'retreat',
+  'trainerType',
+  'energyType',
+  'effect',
 ] as const satisfies readonly (keyof DexCard)[];
 
 export function packCard(card: DexCard) {
@@ -98,9 +110,7 @@ export function unpackCard(id: string, value: unknown) {
 const saveCards = (cards: readonly DexCard[]) =>
   cards.length === 0
     ? Effect.void
-    : Effect.promise(() => storage.setItems(cards.map((c) => ({ key: cardKey(c.id), value: packCard(c) })))).pipe(
-        Effect.ignore,
-      );
+    : Effect.promise(() => storage.setItems(cards.map((c) => ({ key: cardKey(c.id), value: packCard(c) })))).pipe(Effect.ignore);
 
 /** New printings appear with each set, so name lookups are kept only while the background runs. */
 const briefs = new Map<string, readonly Brief[]>();

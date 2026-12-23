@@ -113,22 +113,24 @@ export function CartSection({ session, optimizer, busy }: { session: Session; op
               </>
             )}
           </p>
-          <table className="requirements">
-            <thead>
-              <tr>
-                <th scope="col">Card</th>
-                <th scope="col" className="num">
-                  Qty
-                </th>
-                <th scope="col">Accepted printings</th>
-              </tr>
-            </thead>
-            <tbody>
-              {session.catalog.requirements.map((r) => (
-                <RequirementRow key={r.id} requirement={r} session={session} optimizer={optimizer} disabled={busy} />
-              ))}
-            </tbody>
-          </table>
+          <div className="table-wrap">
+            <table className="requirements">
+              <thead>
+                <tr>
+                  <th scope="col">Card</th>
+                  <th scope="col" className="num">
+                    Qty
+                  </th>
+                  <th scope="col">Accepted printings</th>
+                </tr>
+              </thead>
+              <tbody>
+                {session.catalog.requirements.map((r) => (
+                  <RequirementRow key={r.id} requirement={r} session={session} optimizer={optimizer} disabled={busy} />
+                ))}
+              </tbody>
+            </table>
+          </div>
         </>
       )}
     </section>

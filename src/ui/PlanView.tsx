@@ -41,7 +41,15 @@ export function TimedOutNotice({ session, optimizer, busy }: { session: Session;
       <p>The solver hit its time limit, so a cheaper plan may exist.</p>
       <label>
         Keep going for{' '}
-        <input type="number" min={1} step={10} value={seconds} disabled={busy} onChange={(e) => setSeconds(e.currentTarget.valueAsNumber)} /> s
+        <input
+          type="number"
+          min={1}
+          step={10}
+          value={seconds}
+          disabled={busy}
+          onChange={(e) => setSeconds(e.currentTarget.valueAsNumber)}
+        />{' '}
+        s
       </label>
       <button type="button" disabled={busy || !(seconds >= 1)} onClick={() => optimizer.keepSolving(seconds)}>
         Keep going
@@ -92,35 +100,37 @@ export function PlanView({ plan, session, optimizer, busy }: { plan: Plan; sessi
                 {seller.sellerId === DIRECT_SELLER.sellerId ? 'Exclude Direct' : 'Exclude seller'}
               </button>
             </header>
-            <table>
-              <tbody>
-                {items.map((item) => (
-                  <tr key={item.listing.listingId}>
-                    <td className="num">{item.quantity}×</td>
-                    <td>
-                      <a href={productUrl(item.listing.productId)} target="_blank" rel="noreferrer">
-                        {labels.get(item.requirementId) ?? item.requirementId}
-                      </a>
-                      <span className="muted">
-                        {' '}
-                        · {item.listing.printing} · {item.listing.condition}
-                        {item.listing.direct && ` · from ${item.listing.sellerName}`}
-                      </span>
+            <div className="table-wrap">
+              <table>
+                <tbody>
+                  {items.map((item) => (
+                    <tr key={item.listing.listingId}>
+                      <td className="num">{item.quantity}×</td>
+                      <td>
+                        <a href={productUrl(item.listing.productId)} target="_blank" rel="noreferrer">
+                          {labels.get(item.requirementId) ?? item.requirementId}
+                        </a>
+                        <span className="muted">
+                          {' '}
+                          · {item.listing.printing} · {item.listing.condition}
+                          {item.listing.direct && ` · from ${item.listing.sellerName}`}
+                        </span>
+                      </td>
+                      <td className="num">{money(item.listing.price)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr>
+                    <td />
+                    <td>Subtotal + shipping</td>
+                    <td className="num">
+                      {money(subtotal)} + {shipping === 0 ? 'free' : money(shipping)}
                     </td>
-                    <td className="num">{money(item.listing.price)}</td>
                   </tr>
-                ))}
-              </tbody>
-              <tfoot>
-                <tr>
-                  <td />
-                  <td>Subtotal + shipping</td>
-                  <td className="num">
-                    {money(subtotal)} + {shipping === 0 ? 'free' : money(shipping)}
-                  </td>
-                </tr>
-              </tfoot>
-            </table>
+                </tfoot>
+              </table>
+            </div>
           </li>
         ))}
       </ol>
@@ -129,7 +139,8 @@ export function PlanView({ plan, session, optimizer, busy }: { plan: Plan; sessi
           <h3 id="confirm-title">Replace your cart?</h3>
           <p>
             Every item in your TCGplayer cart will be removed and replaced with{' '}
-            {plan.orders.length === 1 ? 'this package' : `these ${plan.orders.length} packages`} ({money(plan.total)}). Saved-for-later items stay.
+            {plan.orders.length === 1 ? 'this package' : `these ${plan.orders.length} packages`} ({money(plan.total)}). Saved-for-later
+            items stay.
           </p>
           <div className="actions">
             <button value="cancel" autoFocus>

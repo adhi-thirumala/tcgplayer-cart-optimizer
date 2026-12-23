@@ -5,17 +5,23 @@
   "private": true,
   "type": "module",
   "license": "AGPL-3.0-or-later",
+  "imports": {
+    "#imports": "./src/wxt-imports.ts"
+  },
   "scripts": {
-    "solver": "node scripts/build-solver.mjs",
-    "dev": "node scripts/build-solver.mjs && wxt",
-    "dev:firefox": "node scripts/build-solver.mjs && wxt -b firefox",
-    "build": "node scripts/build-solver.mjs && wxt build",
-    "build:firefox": "node scripts/build-solver.mjs && wxt build -b firefox",
-    "zip": "node scripts/build-solver.mjs && wxt zip",
-    "zip:firefox": "node scripts/build-solver.mjs && wxt zip -b firefox",
-    "compile": "node scripts/build-solver.mjs && tsc --noEmit",
-    "test": "node scripts/build-solver.mjs && vitest run",
-    "postinstall": "node scripts/build-solver.mjs && wxt prepare"
+    "solver": "bun scripts/build-solver.ts",
+    "dev": "bun scripts/build-solver.ts && bunx wxt",
+    "dev:firefox": "bun scripts/build-solver.ts && bunx wxt -b firefox",
+    "build": "bun scripts/build-solver.ts && bunx wxt build",
+    "build:firefox": "bun scripts/build-solver.ts && bunx wxt build -b firefox",
+    "zip": "bun scripts/build-solver.ts && bunx wxt zip",
+    "zip:firefox": "bun scripts/build-solver.ts && bunx wxt zip -b firefox",
+    "compile": "bun scripts/build-solver.ts && bunx tsrs --fast",
+    "test": "bun scripts/build-solver.ts && bun test",
+    "lint": "oxlint src scripts wxt.config.ts",
+    "format": "oxfmt src scripts wxt.config.ts && cargo fmt --manifest-path solver/Cargo.toml --all",
+    "format:check": "oxfmt --check src scripts wxt.config.ts && cargo fmt --manifest-path solver/Cargo.toml --all -- --check",
+    "postinstall": "bun scripts/build-solver.ts && bunx wxt prepare"
   },
   "dependencies": {
     "effect": "4.1.5",
@@ -24,13 +30,14 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
-    "@effect/vitest": "4.1.5",
+    "@types/bun": "^1.3.0",
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@wxt-dev/module-react": "^1.2.2",
-    "typescript": "^7.0.2",
-    "vitest": "^5.1.1",
+    "oxfmt": "^0.84.0",
+    "oxlint": "^1.99.0",
+    "tsrs": "^7.1.0",
     "wxt": "^0.21.5"
   }
 }

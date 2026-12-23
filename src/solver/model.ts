@@ -1,7 +1,20 @@
 import {
-  type CartAddRequest, type CartLine, DIRECT_SELLER, type Listing, type Plan, type PlanItem, type PlanOrder,
-  type ProductId, type Requirement, type Seller, type SellerId, type ShippingRule, type Shortfall, type Sku,
-  type SolveInput, packageOf,
+  type CartAddRequest,
+  type CartLine,
+  DIRECT_SELLER,
+  type Listing,
+  type Plan,
+  type PlanItem,
+  type PlanOrder,
+  type ProductId,
+  type Requirement,
+  type Seller,
+  type SellerId,
+  type ShippingRule,
+  type Shortfall,
+  type Sku,
+  type SolveInput,
+  packageOf,
 } from '@/core/domain';
 
 /** The market as the Rust solver reads it (solver/src/packed.rs), plus the
@@ -21,8 +34,10 @@ export const money = (amount: number) => cents(amount) / 100;
 /** Shipping a seller charges for an order with this item subtotal. */
 export function shippingFor(rule: ShippingRule, subtotal: number): number {
   switch (rule._tag) {
-    case 'Flat': return rule.price;
-    case 'Threshold': return cents(subtotal) >= cents(rule.threshold) ? rule.over : rule.under;
+    case 'Flat':
+      return rule.price;
+    case 'Threshold':
+      return cents(subtotal) >= cents(rule.threshold) ? rule.over : rule.under;
   }
 }
 
@@ -93,7 +108,7 @@ export function materializer({ requirements, listings, sellers }: Pick<PackedMar
       remaining[req] = remaining[req]! - quantity;
       const id = packageOf(listing);
       let items = grouped.get(id);
-      if (!items) grouped.set(id, items = []);
+      if (!items) grouped.set(id, (items = []));
       items.push({ listing, quantity, requirementId: requirements[req]!.id });
     }
     resolveSellers(grouped.keys());
@@ -114,8 +129,14 @@ export function materializer({ requirements, listings, sellers }: Pick<PackedMar
   };
 }
 
-function validateStart(start: Plan, requirements: readonly Requirement[], listings: readonly Listing[], sellers: readonly Seller[],
-  eligible: Map<number, number>, limit: number | null): Plan | null {
+function validateStart(
+  start: Plan,
+  requirements: readonly Requirement[],
+  listings: readonly Listing[],
+  sellers: readonly Seller[],
+  eligible: Map<number, number>,
+  limit: number | null,
+): Plan | null {
   const reqOf = products(requirements);
   const remaining = requirements.map((r) => r.quantity);
   const used = new Map<number, number>();
@@ -167,9 +188,7 @@ export function packMarket(input: SolveInput): PackedMarket | null {
     }
     const shipping = seller.shipping;
     sellers[normalSellers++] =
-      shipping._tag === 'Flat' || (shipping.threshold >= 0.005 && shipping.over < shipping.under)
-        ? seller
-        : normalizeSeller(seller);
+      shipping._tag === 'Flat' || (shipping.threshold >= 0.005 && shipping.over < shipping.under) ? seller : normalizeSeller(seller);
   }
   const directShop = includeDirect ? normalSellers : -1;
   if (directShop >= 0) sellers[normalSellers] = DIRECT_SELLER;
@@ -242,7 +261,7 @@ export function packMarket(input: SolveInput): PackedMarket | null {
       const qty = row.quantity;
       if (qty <= 0 || row.condition !== singleCondition) continue;
       const rIdx = (row.productId as number) - prodBase;
-      if ((rIdx >>> 0) >= reqTableLen) continue;
+      if (rIdx >>> 0 >= reqTableLen) continue;
       const req = reqTable[rIdx]!;
       if (req < 0) continue;
       if (row.direct) {
@@ -250,7 +269,7 @@ export function packMarket(input: SolveInput): PackedMarket | null {
         continue;
       }
       const sIdx = (row.sellerId as number) - shopBase;
-      if ((sIdx >>> 0) >= shopTableLen) continue;
+      if (sIdx >>> 0 >= shopTableLen) continue;
       const shop = shopTable[sIdx]!;
       if (shop < 0) continue;
       const scaled = row.price * 100;
@@ -347,7 +366,10 @@ export function packMarket(input: SolveInput): PackedMarket | null {
     }
   }
   return {
-    words, requirements, sellers, listings,
+    words,
+    requirements,
+    sellers,
+    listings,
     startPlan: input.start ? validateStart(input.start, requirements, listings, sellers, eligible!, options.maxPackages) : null,
   };
 }

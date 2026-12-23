@@ -4,5 +4,6 @@ src/solver/binary.ts
 .output/
 .wxt/
 .local-fixtures/
+.direnv/
 *.log
 .DS_Store

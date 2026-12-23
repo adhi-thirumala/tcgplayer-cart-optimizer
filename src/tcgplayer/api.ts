@@ -7,7 +7,6 @@ import {
   type CartLine,
   type Condition,
   type Listing,
-  type Product,
   ProductId,
   type Progress,
   type Seller,
@@ -109,7 +108,8 @@ export function splitByPrice(slice: ListingSlice, buckets: readonly Bucket<numbe
   const counts = new Map<number, number>();
   for (const { value, count } of buckets) {
     const cents = Math.round(value * 100);
-    if ((slice.lo === null || cents >= slice.lo) && (slice.hi === null || cents <= slice.hi)) counts.set(cents, (counts.get(cents) ?? 0) + count);
+    if ((slice.lo === null || cents >= slice.lo) && (slice.hi === null || cents <= slice.hi))
+      counts.set(cents, (counts.get(cents) ?? 0) + count);
   }
   const prices = [...counts.keys()].toSorted((a, b) => a - b);
   if (prices.length === 0 || (slice.lo !== null && slice.lo === slice.hi)) return [];
@@ -209,7 +209,9 @@ export function packSellerBatches(
 
 /** Whole cents sit between half-cent bounds, whatever float rounding the index applied. */
 const priceRange = ({ lo, hi }: ListingSlice) =>
-  lo === null && hi === null ? {} : { price: { ...(lo !== null && { gte: (lo - 0.5) / 100 }), ...(hi !== null && { lte: (hi + 0.5) / 100 }) } };
+  lo === null && hi === null
+    ? {}
+    : { price: { ...(lo !== null && { gte: (lo - 0.5) / 100 }), ...(hi !== null && { lte: (hi + 0.5) / 100 }) } };
 
 interface ParsedListingPage {
   readonly totalResults: number;
@@ -258,7 +260,8 @@ function parseListingPage(raw: unknown): Effect.Effect<ParsedListingPage, TcgErr
     const productId = r.productId;
     const sku = r.productConditionId;
     const rawSellerId = r.sellerId;
-    const sellerId = typeof rawSellerId === 'number' ? rawSellerId : typeof rawSellerId === 'string' && rawSellerId !== '' ? Number(rawSellerId) : NaN;
+    const sellerId =
+      typeof rawSellerId === 'number' ? rawSellerId : typeof rawSellerId === 'string' && rawSellerId !== '' ? Number(rawSellerId) : NaN;
     const sellerKey = r.sellerKey;
     const sellerName = r.sellerName;
     const price = r.price;
@@ -267,20 +270,26 @@ function parseListingPage(raw: unknown): Effect.Effect<ParsedListingPage, TcgErr
     const condition = typeof rawCondition === 'string' ? normalizeCondition(rawCondition) : null;
     const printing = r.printing;
     if (
-      typeof listingId !== 'number' || !Number.isFinite(listingId) ||
-      typeof productId !== 'number' || !Number.isInteger(productId) ||
-      typeof sku !== 'number' || !Number.isInteger(sku) ||
+      typeof listingId !== 'number' ||
+      !Number.isFinite(listingId) ||
+      typeof productId !== 'number' ||
+      !Number.isInteger(productId) ||
+      typeof sku !== 'number' ||
+      !Number.isInteger(sku) ||
       !Number.isInteger(sellerId) ||
       typeof sellerKey !== 'string' ||
       typeof sellerName !== 'string' ||
-      typeof price !== 'number' || !Number.isFinite(price) ||
-      typeof quantity !== 'number' || !Number.isInteger(quantity) ||
+      typeof price !== 'number' ||
+      !Number.isFinite(price) ||
+      typeof quantity !== 'number' ||
+      !Number.isInteger(quantity) ||
       condition === null ||
       typeof printing !== 'string'
     ) {
       return Effect.fail(new TcgError({ message: `TCGplayer listings failed: invalid listing fields at row ${i}` }));
     }
-    const directStock = r.directListing === true && typeof r.directInventory === 'number' && Number.isInteger(r.directInventory) ? r.directInventory : 0;
+    const directStock =
+      r.directListing === true && typeof r.directInventory === 'number' && Number.isInteger(r.directInventory) ? r.directInventory : 0;
     const customData = r.customData as { linkId?: unknown } | null | undefined;
     const customListingKey = r.listingType === 'custom' && typeof customData?.linkId === 'string' ? customData.linkId : null;
     results[i] = {
@@ -403,176 +412,181 @@ const runMarketFetch = (
           }
         });
 
-    /**
-     * Under load the API now and then answers 200 with no listings and
-     * `totalResults: 0`; a short or empty page is retried after a brief pause.
-     */
-    const emptyRetrySchedule = Schedule.spaced('150 millis');
-    const listingPage = (productId: ProductId, slice: ListingSlice, from: number, aggregations: readonly string[], isRoot: boolean) =>
-      http
-        .firstRaw(
-          'listings',
-          post(`${SEARCH}/product/${productId}/listings`, {
-            filters: {
-              term: { ...liveListingFilters.term, language: ['English'], condition: req.conditions, ...(slice.sellers && { sellerKey: slice.sellers }) },
-              range: { ...liveListingFilters.range, ...priceRange(slice) },
-              exclude: { ...liveListingFilters.exclude, ...(slice.excluded && { sellerKey: slice.excluded }) },
-            },
-            from,
-            size: PAGE,
-            sort: { field: 'price+shipping', order: 'asc' },
-            context: { shippingCountry: COUNTRY, cart: {} },
-            aggregations,
-          }),
-        )
-        .pipe(
-          Effect.flatMap(parseListingPage),
-          Effect.repeat({
-            schedule: emptyRetrySchedule,
-            times: isRoot ? 1 : 2,
-            while: (page) => page.totalResults === 0 || page.results.length < Math.min(PAGE, page.totalResults - from),
-          }),
-        );
+      /**
+       * Under load the API now and then answers 200 with no listings and
+       * `totalResults: 0`; a short or empty page is retried after a brief pause.
+       */
+      const emptyRetrySchedule = Schedule.spaced('150 millis');
+      const listingPage = (productId: ProductId, slice: ListingSlice, from: number, aggregations: readonly string[], isRoot: boolean) =>
+        http
+          .firstRaw(
+            'listings',
+            post(`${SEARCH}/product/${productId}/listings`, {
+              filters: {
+                term: {
+                  ...liveListingFilters.term,
+                  language: ['English'],
+                  condition: req.conditions,
+                  ...(slice.sellers && { sellerKey: slice.sellers }),
+                },
+                range: { ...liveListingFilters.range, ...priceRange(slice) },
+                exclude: { ...liveListingFilters.exclude, ...(slice.excluded && { sellerKey: slice.excluded }) },
+              },
+              from,
+              size: PAGE,
+              sort: { field: 'price+shipping', order: 'asc' },
+              context: { shippingCountry: COUNTRY, cart: {} },
+              aggregations,
+            }),
+          )
+          .pipe(
+            Effect.flatMap(parseListingPage),
+            Effect.repeat({
+              schedule: emptyRetrySchedule,
+              times: isRoot ? 1 : 2,
+              while: (page) => page.totalResults === 0 || page.results.length < Math.min(PAGE, page.totalResults - from),
+            }),
+          );
 
-    let done = 0;
-    let total = ids.length;
-    const advance = (requests: number) =>
-      Effect.suspend(() => {
-        done++;
-        total += requests;
-        return req.onProgress({ _tag: 'Progress', phase: 'listings', done, total });
-      });
+      let done = 0;
+      let total = ids.length;
+      const advance = (requests: number) =>
+        Effect.suspend(() => {
+          done++;
+          total += requests;
+          return req.onProgress({ _tag: 'Progress', phase: 'listings', done, total });
+        });
 
-    const fetchProduct = (productId: ProductId) =>
-      Effect.gen(function* () {
-        const unique = new Map<number, Listing>();
-        const ingest = (rows: readonly Listing[]) =>
-          Effect.gen(function* () {
-            for (let i = 0; i < rows.length; i++) {
-              const row = rows[i]!;
-              unique.set(row.listingId, row);
-              if (req.pipelineSellers && !row.direct && !excludedKeys.has(row.sellerKey) && !seenSellers.has(row.sellerId)) {
-                seenSellers.add(row.sellerId);
-                pendingSellers.push(row.sellerId);
+      const fetchProduct = (productId: ProductId) =>
+        Effect.gen(function* () {
+          const unique = new Map<number, Listing>();
+          const ingest = (rows: readonly Listing[]) =>
+            Effect.gen(function* () {
+              for (let i = 0; i < rows.length; i++) {
+                const row = rows[i]!;
+                unique.set(row.listingId, row);
+                if (req.pipelineSellers && !row.direct && !excludedKeys.has(row.sellerKey) && !seenSellers.has(row.sellerId)) {
+                  seenSellers.add(row.sellerId);
+                  pendingSellers.push(row.sellerId);
+                }
               }
-            }
-            if (
-              pendingSellers.length >= SELLER_BATCH ||
-              (activeSellerBatches === 0 && done >= ids.length && pendingSellers.length >= IDLE_TAIL_BATCH)
-            ) {
-              yield* flushSellers(false);
-            }
-          });
-
-        const readBatch = (slice: ListingSlice): Effect.Effect<void, TcgError> =>
-          Effect.gen(function* () {
-            const first = yield* listingPage(productId, slice, 0, [], false);
-            yield* ingest(first.results);
-            if (first.totalResults <= PAGE) {
-              yield* advance(0);
-              return;
-            }
-            // Rare live-inventory growth pushed a packed batch past PAGE: read overflow pages.
-            const more = Math.ceil(first.totalResults / PAGE) - 1;
-            yield* advance(more);
-            yield* Effect.forEach(
-              Array.from({ length: more }, (_, i) => (i + 1) * PAGE),
-              (from) =>
-                listingPage(productId, slice, from, [], false).pipe(
-                  Effect.tap((p) => ingest(p.results)),
-                  Effect.tap(() => advance(0)),
-                ),
-              { concurrency: 'unbounded' },
-            );
-          });
-
-        const readSlice = (slice: ListingSlice, isRoot: boolean): Effect.Effect<void, TcgError> =>
-          Effect.gen(function* () {
-            const singlePrice = slice.lo !== null && slice.lo === slice.hi;
-            const aggs = slice.sellers ? [] : singlePrice ? ['sellerKey'] : ['price', 'sellerKey'];
-            const first = yield* listingPage(productId, slice, 0, aggs, isRoot);
-            yield* ingest(first.results);
-            if (first.totalResults <= PAGE) {
-              yield* advance(0);
-              return;
-            }
-
-            const sellerBuckets = first.sellerBuckets;
-            let sellerSum = 0;
-            for (let i = 0; i < sellerBuckets.length; i++) sellerSum += sellerBuckets[i]!.count;
-
-            // Fast path: sellerKey aggregation covers the entire slice (<= 1,000 sellers).
-            if (sellerBuckets.length > 0 && sellerSum >= first.totalResults) {
-              const seenCounts = new Map<string, number>();
-              for (const row of first.results) seenCounts.set(row.sellerKey, (seenCounts.get(row.sellerKey) ?? 0) + 1);
-              const { batches, overs } = packSellerBatches(slice, sellerBuckets, seenCounts);
-              const tasks: ListingSlice[] = [...batches, ...overs.map((sk) => ({ lo: slice.lo, hi: slice.hi, sellers: [sk] }))];
-              yield* advance(tasks.length);
-              if (tasks.length > 0) {
-                yield* Effect.forEach(tasks, readBatch, { concurrency: 'unbounded' });
+              if (
+                pendingSellers.length >= SELLER_BATCH ||
+                (activeSellerBatches === 0 && done >= ids.length && pendingSellers.length >= IDLE_TAIL_BATCH)
+              ) {
+                yield* flushSellers(false);
               }
-              return;
-            }
+            });
 
-            // Large slice (> 1,000 sellers): split by price into macro-chunks under the sellerKey cap.
-            if (!singlePrice) {
-              let chunks = splitByPrice(slice, first.priceBuckets, MACRO_CHUNK);
-              if (chunks.length <= 1) chunks = splitByPrice(slice, first.priceBuckets, PAGE);
-              if (chunks.length > 1) {
-                yield* advance(chunks.length);
-                yield* Effect.forEach(chunks, (chunk) => readSlice(chunk, false), { concurrency: 'unbounded' });
+          const readBatch = (slice: ListingSlice): Effect.Effect<void, TcgError> =>
+            Effect.gen(function* () {
+              const first = yield* listingPage(productId, slice, 0, [], false);
+              yield* ingest(first.results);
+              if (first.totalResults <= PAGE) {
+                yield* advance(0);
                 return;
               }
-            }
+              // Rare live-inventory growth pushed a packed batch past PAGE: read overflow pages.
+              const more = Math.ceil(first.totalResults / PAGE) - 1;
+              yield* advance(more);
+              yield* Effect.forEach(
+                Array.from({ length: more }, (_, i) => (i + 1) * PAGE),
+                (from) =>
+                  listingPage(productId, slice, from, [], false).pipe(
+                    Effect.tap((p) => ingest(p.results)),
+                    Effect.tap(() => advance(0)),
+                  ),
+                { concurrency: 'unbounded' },
+              );
+            });
 
-            // Single price with > 1,000 sellers: dispatch packed top-1000 batches in parallel with excluded remainder.
-            if (sellerBuckets.length > 0) {
-              const seenCounts = new Map<string, number>();
-              for (const row of first.results) seenCounts.set(row.sellerKey, (seenCounts.get(row.sellerKey) ?? 0) + 1);
-              const { batches, overs } = packSellerBatches(slice, sellerBuckets, seenCounts);
-              const batchSlices: ListingSlice[] = [...batches, ...overs.map((sk) => ({ lo: slice.lo, hi: slice.hi, sellers: [sk] }))];
-              const remainder: ListingSlice | null =
-                sellerSum < first.totalResults
-                  ? { ...slice, excluded: [...(slice.excluded ?? []), ...sellerBuckets.map((b) => b.value)] }
-                  : null;
-              yield* advance(batchSlices.length + (remainder ? 1 : 0));
-              const work: Array<Effect.Effect<void, TcgError>> = batchSlices.map(readBatch);
-              if (remainder) work.push(readSlice(remainder, false));
-              yield* Effect.all(work, { concurrency: 'unbounded' });
-              return;
-            }
+          const readSlice = (slice: ListingSlice, isRoot: boolean): Effect.Effect<void, TcgError> =>
+            Effect.gen(function* () {
+              const singlePrice = slice.lo !== null && slice.lo === slice.hi;
+              const aggs = slice.sellers ? [] : singlePrice ? ['sellerKey'] : ['price', 'sellerKey'];
+              const first = yield* listingPage(productId, slice, 0, aggs, isRoot);
+              yield* ingest(first.results);
+              if (first.totalResults <= PAGE) {
+                yield* advance(0);
+                return;
+              }
 
-            // Ultimate fallback: page through it.
-            const more = Math.ceil(first.totalResults / PAGE) - 1;
-            yield* advance(more);
-            yield* Effect.forEach(
-              Array.from({ length: more }, (_, i) => (i + 1) * PAGE),
-              (from) =>
-                listingPage(productId, slice, from, [], false).pipe(
-                  Effect.tap((p) => ingest(p.results)),
-                  Effect.tap(() => advance(0)),
-                ),
-              { concurrency: 'unbounded' },
-            );
-          });
+              const sellerBuckets = first.sellerBuckets;
+              let sellerSum = 0;
+              for (let i = 0; i < sellerBuckets.length; i++) sellerSum += sellerBuckets[i]!.count;
 
-        yield* readSlice({ lo: null, hi: null }, true);
-        const rows = Array.from(unique.values());
-        if (req.onProductListings) yield* req.onProductListings(productId, rows);
-        return rows;
-      });
+              // Fast path: sellerKey aggregation covers the entire slice (<= 1,000 sellers).
+              if (sellerBuckets.length > 0 && sellerSum >= first.totalResults) {
+                const seenCounts = new Map<string, number>();
+                for (const row of first.results) seenCounts.set(row.sellerKey, (seenCounts.get(row.sellerKey) ?? 0) + 1);
+                const { batches, overs } = packSellerBatches(slice, sellerBuckets, seenCounts);
+                const tasks: ListingSlice[] = [...batches, ...overs.map((sk) => ({ lo: slice.lo, hi: slice.hi, sellers: [sk] }))];
+                yield* advance(tasks.length);
+                if (tasks.length > 0) {
+                  yield* Effect.forEach(tasks, readBatch, { concurrency: 'unbounded' });
+                }
+                return;
+              }
 
-    yield* req.onProgress({ _tag: 'Progress', phase: 'listings', done, total });
-    const perProduct = yield* Effect.forEach(ids, fetchProduct, { concurrency: 'unbounded' });
-    listingsFinished = true;
-    yield* flushSellers(true);
-    if (sellersDone < sellersTotal) {
-      yield* req.onProgress({ _tag: 'Progress', phase: 'sellers', done: sellersDone, total: sellersTotal });
-    }
-    if (sellerFibers.length > 0) {
-      yield* Effect.forEach(sellerFibers, Fiber.join, { concurrency: 'unbounded' });
-    }
-    return perProduct.flat();
+              // Large slice (> 1,000 sellers): split by price into macro-chunks under the sellerKey cap.
+              if (!singlePrice) {
+                let chunks = splitByPrice(slice, first.priceBuckets, MACRO_CHUNK);
+                if (chunks.length <= 1) chunks = splitByPrice(slice, first.priceBuckets, PAGE);
+                if (chunks.length > 1) {
+                  yield* advance(chunks.length);
+                  yield* Effect.forEach(chunks, (chunk) => readSlice(chunk, false), { concurrency: 'unbounded' });
+                  return;
+                }
+              }
+
+              // Single price with > 1,000 sellers: dispatch packed top-1000 batches in parallel with excluded remainder.
+              if (sellerBuckets.length > 0) {
+                const seenCounts = new Map<string, number>();
+                for (const row of first.results) seenCounts.set(row.sellerKey, (seenCounts.get(row.sellerKey) ?? 0) + 1);
+                const { batches, overs } = packSellerBatches(slice, sellerBuckets, seenCounts);
+                const batchSlices: ListingSlice[] = [...batches, ...overs.map((sk) => ({ lo: slice.lo, hi: slice.hi, sellers: [sk] }))];
+                const remainder: ListingSlice | null =
+                  sellerSum < first.totalResults
+                    ? { ...slice, excluded: [...(slice.excluded ?? []), ...sellerBuckets.map((b) => b.value)] }
+                    : null;
+                yield* advance(batchSlices.length + (remainder ? 1 : 0));
+                const work: Array<Effect.Effect<void, TcgError>> = batchSlices.map(readBatch);
+                if (remainder) work.push(readSlice(remainder, false));
+                yield* Effect.all(work, { concurrency: 'unbounded' });
+                return;
+              }
+
+              // Ultimate fallback: page through it.
+              const more = Math.ceil(first.totalResults / PAGE) - 1;
+              yield* advance(more);
+              yield* Effect.forEach(
+                Array.from({ length: more }, (_, i) => (i + 1) * PAGE),
+                (from) =>
+                  listingPage(productId, slice, from, [], false).pipe(
+                    Effect.tap((p) => ingest(p.results)),
+                    Effect.tap(() => advance(0)),
+                  ),
+                { concurrency: 'unbounded' },
+              );
+            });
+
+          yield* readSlice({ lo: null, hi: null }, true);
+          const rows = Array.from(unique.values());
+          if (req.onProductListings) yield* req.onProductListings(productId, rows);
+          return rows;
+        });
+
+      yield* req.onProgress({ _tag: 'Progress', phase: 'listings', done, total });
+      const perProduct = yield* Effect.forEach(ids, fetchProduct, { concurrency: 'unbounded' });
+      listingsFinished = true;
+      yield* flushSellers(true);
+      if (sellersDone < sellersTotal) {
+        yield* req.onProgress({ _tag: 'Progress', phase: 'sellers', done: sellersDone, total: sellersTotal });
+      }
+      if (sellerFibers.length > 0) {
+        yield* Effect.forEach(sellerFibers, Fiber.join, { concurrency: 'unbounded' });
+      }
+      return perProduct.flat();
     }),
   );
 
@@ -600,7 +614,9 @@ export const fetchMarket = Effect.fn('fetchMarket')(function* (request: FetchMar
 export const fetchSellers = Effect.fn('fetchSellers')(function* (sellerIds: readonly SellerId[], report: Report) {
   const http = yield* TcgHttp;
   const ids = [...new Set(sellerIds)];
-  const batches = Array.from({ length: Math.ceil(ids.length / SELLER_BATCH) }, (_, i) => ids.slice(i * SELLER_BATCH, (i + 1) * SELLER_BATCH));
+  const batches = Array.from({ length: Math.ceil(ids.length / SELLER_BATCH) }, (_, i) =>
+    ids.slice(i * SELLER_BATCH, (i + 1) * SELLER_BATCH),
+  );
   let done = 0;
   yield* report({ _tag: 'Progress', phase: 'sellers', done, total: ids.length });
   const perBatch = yield* Effect.forEach(
@@ -712,7 +728,10 @@ export const addToCart = Effect.fn('addToCart')(function* (items: readonly CartA
           .pipe(
             Effect.map(({ errors, results }) => {
               const raw = results?.[0];
-              return { errors, result: raw && { itemQuantityInCart: raw.itemQuantityInCart, currentPrice: raw.currentItemPrice, status: 0 } };
+              return {
+                errors,
+                result: raw && { itemQuantityInCart: raw.itemQuantityInCart, currentPrice: raw.currentItemPrice, status: 0 },
+              };
             }),
           );
 

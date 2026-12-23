@@ -1,0 +1,12 @@
+[target.x86_64-unknown-linux-gnu]
+linker = "./linker.sh"
+
+[target.aarch64-unknown-linux-gnu]
+linker = "./linker.sh"
+
+[target.wasm32-unknown-unknown]
+rustflags = [
+  "-C", "target-feature=+simd128",
+  "-C", "linker=rust-lld",
+  "-C", "link-arg=--lto-O3",
+]

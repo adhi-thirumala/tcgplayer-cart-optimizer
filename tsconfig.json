@@ -4,6 +4,7 @@
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true,
-    "jsx": "react-jsx"
+    "jsx": "react-jsx",
+    "types": ["bun", "node"]
   }
 }

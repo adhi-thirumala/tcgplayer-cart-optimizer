@@ -190,7 +190,9 @@ export const collectProgress = <A, E, R>(
     Stream.tap((event) => (event._tag === 'Progress' ? onProgress(event) : Effect.void)),
     Stream.filter((event) => event._tag === 'Done'),
     Stream.runHead,
-    Effect.flatMap(Option.match({ onNone: () => Effect.die('stream ended without a result'), onSome: (done) => Effect.succeed(done.value) })),
+    Effect.flatMap(
+      Option.match({ onNone: () => Effect.die('stream ended without a result'), onSome: (done) => Effect.succeed(done.value) }),
+    ),
   );
 
 export const TCG_PORT = 'tcg-api';

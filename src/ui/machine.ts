@@ -22,7 +22,13 @@ export type State =
   | { readonly _tag: 'Optimizing'; readonly session: Session; readonly progress: Progress | SolveProgress | null }
   | { readonly _tag: 'Planned'; readonly session: Session; readonly plan: Plan; readonly error: string | null }
   | { readonly _tag: 'Applying'; readonly session: Session; readonly plan: Plan; readonly progress: Progress | null }
-  | { readonly _tag: 'Applied'; readonly session: Session; readonly plan: Plan; readonly results: readonly CartAddResult[]; readonly cost: CartCost | null };
+  | {
+      readonly _tag: 'Applied';
+      readonly session: Session;
+      readonly plan: Plan;
+      readonly results: readonly CartAddResult[];
+      readonly cost: CartCost | null;
+    };
 
 export type Event =
   | { readonly _tag: 'ConnectStarted' }
@@ -102,7 +108,9 @@ export function transition(state: State, event: Event): State {
         case 'Connecting':
           return { _tag: 'LoadFailed', error: event.error };
         case 'Loading':
-          return state.session ? { _tag: 'Editing', session: state.session, error: event.error } : { _tag: 'LoadFailed', error: event.error };
+          return state.session
+            ? { _tag: 'Editing', session: state.session, error: event.error }
+            : { _tag: 'LoadFailed', error: event.error };
         case 'Optimizing':
           return { _tag: 'Editing', session: state.session, error: event.error };
         case 'Applying':
