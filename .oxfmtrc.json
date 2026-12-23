@@ -1,0 +1,5 @@
+{
+  "singleQuote": true,
+  "printWidth": 140,
+  "ignorePatterns": ["src/solver/binary.ts", "solver/target/", ".output/", ".wxt/"]
+}

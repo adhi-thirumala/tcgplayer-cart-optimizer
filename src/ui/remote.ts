@@ -39,7 +39,11 @@ const encode = (value: unknown) =>
   JSON.stringify(value, (_, v: unknown) => (v instanceof Map ? { $map: [...v] } : v instanceof Set ? { $set: [...v] } : v));
 const decode = <A>(text: string): A =>
   JSON.parse(text, (_, v: unknown) =>
-    v !== null && typeof v === 'object' && '$map' in v ? new Map(v.$map as []) : v !== null && typeof v === 'object' && '$set' in v ? new Set(v.$set as []) : v,
+    v !== null && typeof v === 'object' && '$map' in v
+      ? new Map(v.$map as [])
+      : v !== null && typeof v === 'object' && '$set' in v
+        ? new Set(v.$set as [])
+        : v,
   );
 
 /** Background side: mirrors the engine's state to every open page and runs their commands. */

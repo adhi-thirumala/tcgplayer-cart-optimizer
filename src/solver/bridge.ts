@@ -79,8 +79,13 @@ export function kernel(): Kernel {
  * of a complete plan the caller already holds, or -1; `deadline` is on `clock`.
  * With a `team` (see `createTeam`) this thread leads it and releases its
  * followers when done. True when proven optimal. */
-export function solveMarket(words: Int32Array, start: number, deadline: number, callbacks: KernelCallbacks,
-  team?: SharedArrayBuffer): boolean {
+export function solveMarket(
+  words: Int32Array,
+  start: number,
+  deadline: number,
+  callbacks: KernelCallbacks,
+  team?: SharedArrayBuffer,
+): boolean {
   const k = kernel();
   const ptr = k.allocate(words.length);
   try {
@@ -292,8 +297,21 @@ export function warmKernel(): void {
 
 // Compact fallback: Rust constructs the complete integer model; this adapter
 // supplies the existing WebAssembly HiGHS runtime, including live incumbents.
-function milp(numCols: number, numRows: number, nnz: number, costs: number, caps: number, lo: number, hi: number,
-  starts: number, indices: number, values: number, mapping: number, penalty: number, seconds: number): number {
+function milp(
+  numCols: number,
+  numRows: number,
+  nnz: number,
+  costs: number,
+  caps: number,
+  lo: number,
+  hi: number,
+  starts: number,
+  indices: number,
+  values: number,
+  mapping: number,
+  penalty: number,
+  seconds: number,
+): number {
   const { highs, incumbent, floor } = current!;
   if (!highs) return 0;
   const { objectiveSense, variableType, modelStatus, solutionStatus, callbackType } = highs.constants;
@@ -306,24 +324,41 @@ function milp(numCols: number, numRows: number, nnz: number, costs: number, caps
     }
     incumbent(pairs);
   };
-  return highs.withModel({
-    numCols, numRows, sense: objectiveSense.minimize, offset: 0,
-    colCost: new Float64Array(buffer, costs, numCols), colLower: new Float64Array(numCols), colUpper: new Float64Array(buffer, caps, numCols),
-    rowLower: new Float64Array(buffer, lo, numRows), rowUpper: new Float64Array(buffer, hi, numRows),
-    matrix: { format: 'csc', numCols, numRows, starts: new Int32Array(buffer, starts, numCols + 1),
-      indices: new Int32Array(buffer, indices, nnz), values: new Float64Array(buffer, values, nnz) },
-    integrality: new Int32Array(numCols).fill(variableType.integer),
-  }, (model) => {
-    model.options.set({ output_flag: false, mip_rel_gap: 0, mip_abs_gap: 0 });
-    if (Number.isFinite(seconds)) model.options.set('time_limit', seconds);
-    const result = model.run({
-      [callbackType.mipImprovingSolution]: ({ data }) => { if (data.mip_solution) candidate(data.mip_solution); },
-      [callbackType.mipLogging]: ({ data }) => {
-        const bound = data.mip_dual_bound;
-        if (bound !== undefined && bound >= 0 && bound < penalty && (data.mip_primal_bound ?? Infinity) < penalty) floor(bound);
+  return highs.withModel(
+    {
+      numCols,
+      numRows,
+      sense: objectiveSense.minimize,
+      offset: 0,
+      colCost: new Float64Array(buffer, costs, numCols),
+      colLower: new Float64Array(numCols),
+      colUpper: new Float64Array(buffer, caps, numCols),
+      rowLower: new Float64Array(buffer, lo, numRows),
+      rowUpper: new Float64Array(buffer, hi, numRows),
+      matrix: {
+        format: 'csc',
+        numCols,
+        numRows,
+        starts: new Int32Array(buffer, starts, numCols + 1),
+        indices: new Int32Array(buffer, indices, nnz),
+        values: new Float64Array(buffer, values, nnz),
       },
-    });
-    if (model.info.get('primal_solution_status') === solutionStatus.feasible) candidate(model.getSolution().colValue);
-    return Number(result.modelStatus === modelStatus.optimal);
-  });
+      integrality: new Int32Array(numCols).fill(variableType.integer),
+    },
+    (model) => {
+      model.options.set({ output_flag: false, mip_rel_gap: 0, mip_abs_gap: 0 });
+      if (Number.isFinite(seconds)) model.options.set('time_limit', seconds);
+      const result = model.run({
+        [callbackType.mipImprovingSolution]: ({ data }) => {
+          if (data.mip_solution) candidate(data.mip_solution);
+        },
+        [callbackType.mipLogging]: ({ data }) => {
+          const bound = data.mip_dual_bound;
+          if (bound !== undefined && bound >= 0 && bound < penalty && (data.mip_primal_bound ?? Infinity) < penalty) floor(bound);
+        },
+      });
+      if (model.info.get('primal_solution_status') === solutionStatus.feasible) candidate(model.getSolution().colValue);
+      return Number(result.modelStatus === modelStatus.optimal);
+    },
+  );
 }

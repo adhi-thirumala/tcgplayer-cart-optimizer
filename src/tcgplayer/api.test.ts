@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest';
+import { describe, expect, it } from '@/effect-test';
 import { Deferred, Effect, Fiber, Layer } from 'effect';
 import { HttpClientRequest } from 'effect/http';
 import { type Listing, ProductId, type Progress, type Seller, SellerId, SellerKey, Sku } from '@/core/domain';
@@ -142,12 +142,15 @@ describe('ConcurrencyPool', () => {
   it.live('TcgHttp retries HTTP 429 and 200-wrapped 500 envelope errors transiently', () =>
     Effect.gen(function* () {
       let calls = 0;
-      const fakeFetch: typeof fetch = async () => {
+      const fakeFetch = (async () => {
         calls++;
         if (calls === 1) return new Response('{"status":429}', { status: 429 });
         if (calls === 2) {
           return new Response(
-            JSON.stringify({ errors: ['An exceptional case occurred and the request could not be completed.\n\nStatus: 500\nResponse: '], results: [] }),
+            JSON.stringify({
+              errors: ['An exceptional case occurred and the request could not be completed.\n\nStatus: 500\nResponse: '],
+              results: [],
+            }),
             { status: 200, headers: { 'content-type': 'application/json' } },
           );
         }
@@ -155,7 +158,7 @@ describe('ConcurrencyPool', () => {
           status: 200,
           headers: { 'content-type': 'application/json' },
         });
-      };
+      }) as unknown as typeof fetch;
       const layer = TcgHttp.layerWithFetch(fakeFetch);
       const result = yield* Effect.gen(function* () {
         const http = yield* TcgHttp;
@@ -204,7 +207,14 @@ describe('compact RPC packing', () => {
     expect(unpackListings(JSON.parse(JSON.stringify(packListings(listings))))).toEqual(listings);
 
     const sellers: Seller[] = [
-      { sellerId: SellerId.make(1), sellerKey: SellerKey.make('s1'), name: 'Flat Shop', rating: null, sales: '10+', shipping: { _tag: 'Flat', price: 1.49 } },
+      {
+        sellerId: SellerId.make(1),
+        sellerKey: SellerKey.make('s1'),
+        name: 'Flat Shop',
+        rating: null,
+        sales: '10+',
+        shipping: { _tag: 'Flat', price: 1.49 },
+      },
       {
         sellerId: SellerId.make(2),
         sellerKey: SellerKey.make('s2'),
@@ -303,7 +313,12 @@ describe('fetchMarket & searchProducts', () => {
                 rating: 99.5,
                 completedSalesRank: '100+',
                 sellerShippingOptions: [
-                  { shippingMethodCode: 'TCGFIRSTCLASS', thresholdPrice: 5, shippingPriceUnderThreshold: 1.49, shippingPriceOverThreshold: 0 },
+                  {
+                    shippingMethodCode: 'TCGFIRSTCLASS',
+                    thresholdPrice: 5,
+                    shippingPriceUnderThreshold: 1.49,
+                    shippingPriceOverThreshold: 0,
+                  },
                 ],
               })) as never;
             }),
@@ -403,7 +418,12 @@ describe('fetchMarket & searchProducts', () => {
                   rating: 99,
                   completedSalesRank: '500+',
                   sellerShippingOptions: [
-                    { shippingMethodCode: 'TCGFIRSTCLASS', thresholdPrice: 5, shippingPriceUnderThreshold: 1.49, shippingPriceOverThreshold: 0 },
+                    {
+                      shippingMethodCode: 'TCGFIRSTCLASS',
+                      thresholdPrice: 5,
+                      shippingPriceUnderThreshold: 1.49,
+                      shippingPriceOverThreshold: 0,
+                    },
                   ],
                 })) as never;
               });
@@ -451,8 +471,14 @@ describe('fetchMarket & searchProducts', () => {
         knownSellerIds: [],
         excludedSellerKeys: [],
         onProgress: () => Effect.void,
-        onProductListings: (_id, rows) => Effect.sync(() => { for (const r of rows) gotListings.set(r.listingId, r); }),
-        onSellerBatch: (rows) => Effect.sync(() => { for (const s of rows) gotSellers.set(s.sellerId, s); }),
+        onProductListings: (_id, rows) =>
+          Effect.sync(() => {
+            for (const r of rows) gotListings.set(r.listingId, r);
+          }),
+        onSellerBatch: (rows) =>
+          Effect.sync(() => {
+            for (const s of rows) gotSellers.set(s.sellerId, s);
+          }),
       }).pipe(Effect.provide(makeMock()));
       expect(gotListings.size).toBe(1250);
       expect(gotSellers.size).toBe(1250);

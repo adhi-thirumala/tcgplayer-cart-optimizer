@@ -1,27 +1,12 @@
 import { Worker } from 'node:worker_threads';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { clock, solveMarket } from './bridge';
 import { type MessageTeamStats, type MsgWorker, runMessageTeam } from './msg-team';
 import type { StagedMessage, StagedReply } from './solve';
 import { createTeam } from './team';
 
-// Followers run scripts/bench-follower.ts on plain Node threads: Node strips
-// the types, and this resolver adds the `.ts` that Vite adds for the tests.
-const follower = new URL('../../scripts/bench-follower.ts', import.meta.url).href;
-const boot = `
-const { registerHooks } = require('node:module');
-const { existsSync } = require('node:fs');
-const { fileURLToPath } = require('node:url');
-registerHooks({
-  resolve(specifier, context, next) {
-    if (specifier.startsWith('.') && !/\\.[cm]?[jt]s$/.test(specifier)) {
-      const url = new URL(specifier + '.ts', context.parentURL).href;
-      if (existsSync(fileURLToPath(url))) return next(url, context);
-    }
-    return next(specifier, context);
-  },
-});
-import(${JSON.stringify(follower)});`;
+// Followers run scripts/bench-follower.ts on Bun worker threads, which load TypeScript directly.
+const follower = new URL('../../scripts/bench-follower.ts', import.meta.url);
 
 const FOLLOWERS = 3;
 let followers: Worker[] = [];
@@ -29,7 +14,7 @@ let msgLeader: Worker;
 
 function spawnNodeWorker(): Promise<Worker> {
   const { promise, resolve } = Promise.withResolvers<Worker>();
-  const worker = new Worker(boot, { eval: true, execArgv: ['--no-warnings'] });
+  const worker = new Worker(follower);
   worker.once('message', () => resolve(worker));
   return promise;
 }
@@ -113,18 +98,26 @@ function solo(words: Int32Array) {
 async function team(words: Int32Array, deadline: number) {
   let best = Infinity;
   const buffer = createTeam(words, FOLLOWERS, -1);
-  const done = Promise.all(followers.map((worker) => {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    const listen = (data: number[] | 'done') => {
-      if (data !== 'done') return void (best = Math.min(best, cost(words, data)));
-      worker.off('message', listen);
-      resolve();
-    };
-    worker.on('message', listen);
-    worker.postMessage(buffer);
-    return promise;
-  }));
-  const proven = solveMarket(words, -1, deadline, { incumbent: (p) => (best = Math.min(best, cost(words, p))), floor: () => undefined }, buffer);
+  const done = Promise.all(
+    followers.map((worker) => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const listen = (data: number[] | 'done') => {
+        if (data !== 'done') return void (best = Math.min(best, cost(words, data)));
+        worker.off('message', listen);
+        resolve();
+      };
+      worker.on('message', listen);
+      worker.postMessage(buffer);
+      return promise;
+    }),
+  );
+  const proven = solveMarket(
+    words,
+    -1,
+    deadline,
+    { incumbent: (p) => (best = Math.min(best, cost(words, p))), floor: () => undefined },
+    buffer,
+  );
   await done;
   // Header field 1 (team.ts NEWS) is four times the posts: the market, each job, the stop.
   return { proven, best, shared: new Int32Array(buffer, 0, 2)[1]! >> 2 > 2 };

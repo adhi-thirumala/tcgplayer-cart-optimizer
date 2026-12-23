@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest';
+import { describe, expect, it } from '@/effect-test';
 import { Schema } from 'effect';
 import { gameplayKey } from '@/catalog';
 import { SellerId, SellerKey } from '@/core/domain';
@@ -66,7 +66,8 @@ describe('RawListing', () => {
   });
 
   it('makes a listing Direct only while Direct holds copies of its SKU', () => {
-    const decode = (directInventory: number) => toListing(Schema.decodeUnknownSync(RawListing)({ ...raw('Near Mint'), directListing: true, directInventory }));
+    const decode = (directInventory: number) =>
+      toListing(Schema.decodeUnknownSync(RawListing)({ ...raw('Near Mint'), directListing: true, directInventory }));
     expect(decode(3)).toMatchObject({ direct: true, directStock: 3 });
     expect(decode(0)).toMatchObject({ direct: false, directStock: 0 });
   });
@@ -100,7 +101,9 @@ describe('toSeller', () => {
 
   it('treats a missing over-threshold price as flat-rate', () => {
     const seller = toSeller(
-      raw([{ shippingMethodCode: 'TCGFIRSTCLASS', thresholdPrice: 5, shippingPriceUnderThreshold: 1.49, shippingPriceOverThreshold: null }]),
+      raw([
+        { shippingMethodCode: 'TCGFIRSTCLASS', thresholdPrice: 5, shippingPriceUnderThreshold: 1.49, shippingPriceOverThreshold: null },
+      ]),
     );
     expect(seller?.shipping).toEqual({ _tag: 'Flat', price: 1.49 });
   });

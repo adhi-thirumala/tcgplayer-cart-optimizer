@@ -48,8 +48,7 @@ function adaptWorker(worker: Worker): MsgWorker {
   };
 }
 
-const spawnWorker = (name?: string) =>
-  new Worker(new URL('./solver.worker.ts', import.meta.url), { type: 'module', name });
+const spawnWorker = (name?: string) => new Worker(new URL('./solver.worker.ts', import.meta.url), { type: 'module', name });
 
 const park = (worker: Worker, follower: boolean) => {
   if (follower ? idleFollowers.length >= teamSize() - 1 : idleLeader !== null) return worker.terminate();
@@ -113,13 +112,7 @@ export const solveInWorker = (request: SolveJob, onEvent: (event: KernelEvent) =
       Effect.callback<boolean, SolverError>((resume) => {
         if (team.followers.length > 0 && !globalThis.crossOriginIsolated) {
           const controller = new AbortController();
-          runMessageTeam(
-            adaptWorker(team.leader),
-            team.followers.map(adaptWorker),
-            request,
-            onEvent,
-            { signal: controller.signal },
-          ).then(
+          runMessageTeam(adaptWorker(team.leader), team.followers.map(adaptWorker), request, onEvent, { signal: controller.signal }).then(
             (proven) => {
               if (controller.signal.aborted) return;
               team.reusable = true;

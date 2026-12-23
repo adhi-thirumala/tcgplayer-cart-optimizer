@@ -35,7 +35,8 @@ type CompactListing = readonly [
   customListingKey: string | null,
 ];
 
-const readJson = <T>(name: string): T => JSON.parse(readFileSync(new URL(`../.local-fixtures/cart70/${name}`, import.meta.url), 'utf8')) as T;
+const readJson = <T>(name: string): T =>
+  JSON.parse(readFileSync(new URL(`../.local-fixtures/cart70/${name}`, import.meta.url), 'utf8')) as T;
 
 const cart = readJson<CartLine[]>('cart.json');
 const requirements = readJson<Requirement[]>('requirements.json');
@@ -82,13 +83,17 @@ const program = Effect.gen(function* () {
   const highs = yield* Effect.promise(() => highsLoader());
   const started = performance.now();
   let lastLogSec = -1;
-  const plan = packed ? solvePacked(highs, packed, timeLimitSec, (ev) => {
-    if (ev._tag === 'Solving' && (ev.elapsedSec - lastLogSec >= 1 || ev.elapsedSec === 0)) {
-      lastLogSec = ev.elapsedSec;
-      const gap = ev.best !== null && ev.floor !== null ? `$${(ev.best - ev.floor).toFixed(2)}` : '?';
-      console.log(`  [${ev.elapsedSec.toFixed(2)}s] best=${ev.best?.toFixed(2) ?? '-'} floor=${ev.floor?.toFixed(2) ?? '-'} gap=${gap}`);
-    }
-  }) : EMPTY_PLAN;
+  const plan = packed
+    ? solvePacked(highs, packed, timeLimitSec, (ev) => {
+        if (ev._tag === 'Solving' && (ev.elapsedSec - lastLogSec >= 1 || ev.elapsedSec === 0)) {
+          lastLogSec = ev.elapsedSec;
+          const gap = ev.best !== null && ev.floor !== null ? `$${(ev.best - ev.floor).toFixed(2)}` : '?';
+          console.log(
+            `  [${ev.elapsedSec.toFixed(2)}s] best=${ev.best?.toFixed(2) ?? '-'} floor=${ev.floor?.toFixed(2) ?? '-'} gap=${gap}`,
+          );
+        }
+      })
+    : EMPTY_PLAN;
   const searchMs = Math.round(performance.now() - started);
   yield* Console.log(
     `${plan.status} total=$${plan.total.toFixed(2)} (items=$${plan.itemTotal.toFixed(2)} + ship=$${plan.shippingTotal.toFixed(2)}) ` +
@@ -97,9 +102,13 @@ const program = Effect.gen(function* () {
 
   if (showPlans) {
     for (const o of plan.orders) {
-      yield* Console.log(`  ${o.seller.name}: $${o.subtotal.toFixed(2)} + $${o.shipping.toFixed(2)} (${o.items.reduce((s, i) => s + i.quantity, 0)} cards)`);
+      yield* Console.log(
+        `  ${o.seller.name}: $${o.subtotal.toFixed(2)} + $${o.shipping.toFixed(2)} (${o.items.reduce((s, i) => s + i.quantity, 0)} cards)`,
+      );
       for (const it of o.items) {
-        yield* Console.log(`    ${it.quantity}x ${it.requirementId.slice(0, 48)} @ $${it.listing.price.toFixed(2)} (${it.listing.productId})`);
+        yield* Console.log(
+          `    ${it.quantity}x ${it.requirementId.slice(0, 48)} @ $${it.listing.price.toFixed(2)} (${it.listing.productId})`,
+        );
       }
     }
   }

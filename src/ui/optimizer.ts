@@ -1,7 +1,19 @@
 import { Cause, Effect, Exit, FiberHandle, Option, Predicate, Scope, Stream } from 'effect';
 import { RpcClient, RpcClientError, type RpcGroup } from 'effect/rpc';
 import { buildRequirements } from '@/catalog';
-import type { CartLine, Listing, Plan, Product, ProductId, Progress, Requirement, Seller, SellerId, SolveInput, SolveOptions } from '@/core/domain';
+import type {
+  CartLine,
+  Listing,
+  Plan,
+  Product,
+  ProductId,
+  Progress,
+  Requirement,
+  Seller,
+  SellerId,
+  SolveInput,
+  SolveOptions,
+} from '@/core/domain';
 import { portClientProtocol } from '@/core/port-rpc';
 // Not '@/solver': its index starts the solver worker, which would pull the worker (and its inlined WebAssembly) into the background bundle.
 import { warmSolverHost } from '@/solver/host';
@@ -184,7 +196,8 @@ export function createOptimizer(solve: Solve, warm: () => void = warmSolverHost)
       const missing = [...new Set(sellerIds)].filter((id) => !sellers.has(id));
       if (missing.length === 0) return;
       const client = yield* tcg;
-      for (const seller of yield* collectProgress(client.FetchSellers({ sellerIds: missing }), onProgress)) sellers.set(seller.sellerId, seller);
+      for (const seller of yield* collectProgress(client.FetchSellers({ sellerIds: missing }), onProgress))
+        sellers.set(seller.sellerId, seller);
     });
 
   const getProductsCached = (client: TcgClient, productIds: readonly ProductId[]) =>
@@ -263,7 +276,8 @@ export function createOptimizer(solve: Solve, warm: () => void = warmSolverHost)
       yield* dispatch({ _tag: 'ConnectStarted' });
       if (connection) yield* connection.close;
       connection = null;
-      if (reload) yield* Effect.all([waitForTabLoad(tabId, false), Effect.promise(() => browser.tabs.reload(tabId))], { concurrency: 'unbounded' });
+      if (reload)
+        yield* Effect.all([waitForTabLoad(tabId, false), Effect.promise(() => browser.tabs.reload(tabId))], { concurrency: 'unbounded' });
       connection = yield* openConnection(tabId);
       yield* loadCart;
     });
@@ -325,7 +339,14 @@ export function createOptimizer(solve: Solve, warm: () => void = warmSolverHost)
       const startTotal = resume && resume.start.shortfall.length === 0 ? resume.start.total : null;
       yield* dispatch({
         _tag: 'ProgressMade',
-        progress: { _tag: 'Solving', elapsedSec: 0, reportedAt: Date.now(), timeLimitSec: options.timeLimitSec, best: startTotal, floor: null },
+        progress: {
+          _tag: 'Solving',
+          elapsedSec: 0,
+          reportedAt: Date.now(),
+          timeLimitSec: options.timeLimitSec,
+          best: startTotal,
+          floor: null,
+        },
       });
       const inputSellerIds = new Set(neededSellerIds);
       if (resume) {
@@ -446,7 +467,10 @@ export function createOptimizer(solve: Solve, warm: () => void = warmSolverHost)
     excludeSeller: (seller) => {
       const session = sessionOf(state);
       if (!session || session.options.excludedSellers.some((s) => s.key === seller.sellerKey)) return;
-      setOptions({ ...session.options, excludedSellers: [...session.options.excludedSellers, { key: seller.sellerKey, name: seller.name }] });
+      setOptions({
+        ...session.options,
+        excludedSellers: [...session.options.excludedSellers, { key: seller.sellerKey, name: seller.name }],
+      });
       optimizer.optimize();
     },
     optimize: () => {

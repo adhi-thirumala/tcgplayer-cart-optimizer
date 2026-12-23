@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest';
+import { describe, expect, it } from '@/effect-test';
 import { Effect } from 'effect';
 import { type CartLine, type Product, ProductId, SellerId } from '@/core/domain';
 import type { DexCard } from '@/tcgdex';
@@ -12,22 +12,44 @@ const BBT_TEXT =
 const BBT_TEXT_ACCENTED =
   "During this turn, attacks used by your Pokémon do 40 more damage to your opponent's Active Pokémon ex (before applying Weakness and Resistance).";
 
-function product(productId: number, productName: string, setName: string, attributes: Record<string, unknown>, extra: Partial<Product> = {}): Product {
+function product(
+  productId: number,
+  productName: string,
+  setName: string,
+  attributes: Record<string, unknown>,
+  extra: Partial<Product> = {},
+): Product {
   return { ...toProduct({ productId: ProductId.make(productId), productName, setName, customAttributes: attributes }), ...extra };
 }
 
 const supporter = (description: string) => ({ cardType: ['Supporter'], description });
 const banettePBL = {
-  cardType: ['Pokemon'], stage: 'Stage 1', hp: '100', energyType: ['Psychic'],
-  description: "<strong>Ability: Hide 'n' Sneak</strong> Prevent all effects of your opponent's Pokémon's attacks and Abilities done to this Pokémon.",
-  attack1: '[2P] Shadow Claw (60)', weakness: 'Dx2', retreatCost: '1',
+  cardType: ['Pokemon'],
+  stage: 'Stage 1',
+  hp: '100',
+  energyType: ['Psychic'],
+  description:
+    "<strong>Ability: Hide 'n' Sneak</strong> Prevent all effects of your opponent's Pokémon's attacks and Abilities done to this Pokémon.",
+  attack1: '[2P] Shadow Claw (60)',
+  weakness: 'Dx2',
+  retreatCost: '1',
 };
 const banetteVIV = {
-  cardType: ['Pokemon'], stage: 'Stage 1', hp: '90', energyType: ['Psychic'],
-  description: '<strong>Ability — Curse of Devolution</strong><br>When you play this Pokémon from your hand to evolve 1 of your Pokémon during your turn, you may devolve 1 of your opponent\'s Benched Evolution Pokémon.',
-  attack1: '[1P] Spooky Shot (40)', weakness: 'Dx2', resistance: 'F-30', retreatCost: '1',
+  cardType: ['Pokemon'],
+  stage: 'Stage 1',
+  hp: '90',
+  energyType: ['Psychic'],
+  description:
+    "<strong>Ability — Curse of Devolution</strong><br>When you play this Pokémon from your hand to evolve 1 of your Pokémon during your turn, you may devolve 1 of your opponent's Benched Evolution Pokémon.",
+  attack1: '[1P] Spooky Shot (40)',
+  weakness: 'Dx2',
+  resistance: 'F-30',
+  retreatCost: '1',
 };
-const prismTower = { cardType: ['Stadium'], description: "Once during each player's turn, that player may discard 2 cards from their hand in order to draw a card." };
+const prismTower = {
+  cardType: ['Stadium'],
+  description: "Once during each player's turn, that player may discard 2 cards from their hand in order to draw a card.",
+};
 
 const catalog: Product[] = [
   product(623571, "Black Belt's Training - 144/159", 'SV09: Journey Together', supporter(BBT_TEXT_ACCENTED)),
@@ -41,16 +63,32 @@ const catalog: Product[] = [
   product(564470, 'Banette', 'Jumbo Cards', banettePBL),
   product(693534, 'Prism Tower - 080/086', 'ME04: Chaos Rising', prismTower),
   product(693535, 'Prism Tower - 111/086', 'ME04: Chaos Rising', prismTower),
-  product(704848, 'Dhelmise - 091/084', 'ME05: Pitch Black', { cardType: ['Pokemon'], hp: '120', attack1: '[G] Anchor Shot (50)', number: '091/084' }),
-  product(704796, 'Dhelmise - 039/084', 'ME05: Pitch Black', { cardType: ['Pokemon'], hp: '120', attack1: '[G] Anchor Shot (50)', number: '039/084' }),
+  product(704848, 'Dhelmise - 091/084', 'ME05: Pitch Black', {
+    cardType: ['Pokemon'],
+    hp: '120',
+    attack1: '[G] Anchor Shot (50)',
+    number: '091/084',
+  }),
+  product(704796, 'Dhelmise - 039/084', 'ME05: Pitch Black', {
+    cardType: ['Pokemon'],
+    hp: '120',
+    attack1: '[G] Anchor Shot (50)',
+    number: '039/084',
+  }),
   product(900001, 'Mystery Promo', 'Miscellaneous Cards & Products', {}),
   product(900002, 'Mystery Promo (Stamped)', 'Miscellaneous Cards & Products', {}),
 ];
 // Dragapult ex as TCGplayer lists it: its Twilight Masquerade printings carry the
 // Tera rule and misspell "Phantom Dive"; the later reprints omit the rule.
 const dragapult = (number: string, description: string, attack: string) => ({
-  cardType: ['Pokemon'], stage: 'Stage 2', hp: '320', energyType: ['Dragon'], number, description,
-  attack1: '[C] Jet Headbutt (70)', attack2: `[RP] ${attack} (200)<br>Put 6 damage counters on your opponent's Benched Pokémon in any way you like.`,
+  cardType: ['Pokemon'],
+  stage: 'Stage 2',
+  hp: '320',
+  energyType: ['Dragon'],
+  number,
+  description,
+  attack1: '[C] Jet Headbutt (70)',
+  attack2: `[RP] ${attack} (200)<br>Put 6 damage counters on your opponent's Benched Pokémon in any way you like.`,
   retreatCost: '1',
 });
 const TERA = '<strong>Tera</strong> As long as this Pokémon is on your Bench, prevent all damage done to this Pokémon by attacks.';
@@ -65,10 +103,22 @@ const dragapults: Product[] = [
 ];
 // TCGdex has the same text for every printing.
 const dexDragapult = (id: string, localId: string, official: number): DexCard => ({
-  id, localId, name: 'Dragapult ex', category: 'Pokemon', set: { cardCount: { official } }, hp: 320, types: ['Dragon'], stage: 'Stage2',
+  id,
+  localId,
+  name: 'Dragapult ex',
+  category: 'Pokemon',
+  set: { cardCount: { official } },
+  hp: 320,
+  types: ['Dragon'],
+  stage: 'Stage2',
   attacks: [
     { cost: ['Colorless'], name: 'Jet Headbutt', damage: 70 },
-    { cost: ['Fire', 'Psychic'], name: 'Phantom Dive', damage: 200, effect: "Put 6 damage counters on your opponent's Benched Pokémon in any way you like." },
+    {
+      cost: ['Fire', 'Psychic'],
+      name: 'Phantom Dive',
+      damage: 200,
+      effect: "Put 6 damage counters on your opponent's Benched Pokémon in any way you like.",
+    },
   ],
   retreat: 1,
 });
@@ -96,7 +146,9 @@ function fakeSource(failSearchFor: string[] = [], dexDown = false): CatalogSourc
           : Effect.succeed([...byId.values()].filter((p) => p.cardName.toLowerCase().includes(query.toLowerCase())));
       }),
     cardPrintings: (name, wanted) =>
-      dexDown ? Effect.fail('TCGdex down') : Effect.succeed(dex.filter((c) => c.name.toLowerCase().includes(name.toLowerCase()) && wanted(c))),
+      dexDown
+        ? Effect.fail('TCGdex down')
+        : Effect.succeed(dex.filter((c) => c.name.toLowerCase().includes(name.toLowerCase()) && wanted(c))),
   };
 }
 
@@ -112,7 +164,12 @@ describe('gameplayKey', () => {
   });
 
   it('ignores reminder text present on only some printings', () => {
-    const withReminder = product(1, "Black Belt's Training", 'X', supporter(`${BBT_TEXT}<br><br>You may play only 1 Supporter card during your turn.`));
+    const withReminder = product(
+      1,
+      "Black Belt's Training",
+      'X',
+      supporter(`${BBT_TEXT}<br><br>You may play only 1 Supporter card during your turn.`),
+    );
     expect(gameplayKey(withReminder)).toBe(gameplayKey(get(610452)));
   });
 
@@ -141,14 +198,14 @@ describe('buildRequirements', () => {
       const { requirements } = yield* buildRequirements([line(693534, 1), line(693535, 1)], fakeSource(), noPins);
       expect(requirements).toHaveLength(1);
       expect(requirements[0]).toMatchObject({ label: 'Prism Tower', quantity: 2, pinned: false });
-      expect(requirements[0]!.candidates.toSorted()).toEqual([693534, 693535]);
+      expect(requirements[0]!.candidates.map(Number).toSorted()).toEqual([693534, 693535]);
     }),
   );
 
   it.effect('finds substitutes across sets and excludes unplayable printings', () =>
     Effect.gen(function* () {
       const { requirements, products } = yield* buildRequirements([line(623571, 1)], fakeSource(), noPins);
-      expect(requirements[0]!.candidates.toSorted()).toEqual([610452, 610608, 623570, 623571, 664825]);
+      expect(requirements[0]!.candidates.map(Number).toSorted()).toEqual([610452, 610608, 623570, 623571, 664825]);
       expect(products.has(ProductId.make(664825))).toBe(true);
     }),
   );
@@ -156,19 +213,23 @@ describe('buildRequirements', () => {
   it.effect('keeps different cards that share a name apart', () =>
     Effect.gen(function* () {
       const { requirements } = yield* buildRequirements([line(704791, 4)], fakeSource(), noPins);
-      expect(requirements[0]!.candidates).toEqual([704791]);
+      expect(requirements[0]!.candidates.map(Number)).toEqual([704791]);
     }),
   );
 
   it.effect('splits a pinned printing into its own exact requirement', () =>
     Effect.gen(function* () {
-      const { requirements } = yield* buildRequirements([line(704848, 4), line(704796, 2)], fakeSource(), new Set([ProductId.make(704848)]));
+      const { requirements } = yield* buildRequirements(
+        [line(704848, 4), line(704796, 2)],
+        fakeSource(),
+        new Set([ProductId.make(704848)]),
+      );
       const pinned = requirements.find((r) => r.pinned)!;
       const loose = requirements.find((r) => !r.pinned)!;
       expect(pinned).toMatchObject({ id: 'pin:704848', quantity: 4, candidates: [704848] });
       expect(pinned.label).toContain('091/084');
       expect(loose.quantity).toBe(2);
-      expect(loose.candidates).toEqual([704796]);
+      expect(loose.candidates.map(Number)).toEqual([704796]);
     }),
   );
 
@@ -192,14 +253,14 @@ describe('buildRequirements', () => {
       const { requirements } = yield* buildRequirements([line(550174, 2), line(610428, 1)], fakeSource(), noPins);
       expect(requirements).toHaveLength(1);
       expect(requirements[0]!.quantity).toBe(3);
-      expect(requirements[0]!.candidates.toSorted()).toEqual([550174, 550244, 610428, 610520, 619078, 675972]);
+      expect(requirements[0]!.candidates.map(Number).toSorted()).toEqual([550174, 550244, 610428, 610520, 619078, 675972]);
     }),
   );
 
   it.effect('falls back to TCGplayer text when TCGdex is unreachable', () =>
     Effect.gen(function* () {
       const { requirements } = yield* buildRequirements([line(550174, 1)], fakeSource([], true), noPins);
-      expect(requirements[0]!.candidates.toSorted()).toEqual([550174, 550244, 619078]);
+      expect(requirements[0]!.candidates.map(Number).toSorted()).toEqual([550174, 550244, 619078]);
     }),
   );
 
@@ -219,7 +280,7 @@ describe('buildRequirements', () => {
       const ok = yield* buildRequirements([line(550174, 2), line(610428, 1)], batched, noPins);
       expect(restCalls).toBe(0);
       expect(ok.requirements).toHaveLength(1);
-      expect(ok.requirements[0]!.candidates.toSorted()).toEqual([550174, 550244, 610428, 610520, 619078, 675972]);
+      expect(ok.requirements[0]!.candidates.map(Number).toSorted()).toEqual([550174, 550244, 610428, 610520, 619078, 675972]);
 
       const failingBatch: CatalogSource<string> = {
         ...batched,
@@ -228,7 +289,7 @@ describe('buildRequirements', () => {
       const fallback = yield* buildRequirements([line(550174, 2), line(610428, 1)], failingBatch, noPins);
       expect(restCalls).toBe(1);
       expect(fallback.requirements).toHaveLength(1);
-      expect(fallback.requirements[0]!.candidates.toSorted()).toEqual([550174, 550244, 610428, 610520, 619078, 675972]);
+      expect(fallback.requirements[0]!.candidates.map(Number).toSorted()).toEqual([550174, 550244, 610428, 610520, 619078, 675972]);
     }),
   );
 });

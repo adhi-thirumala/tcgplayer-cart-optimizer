@@ -43,7 +43,11 @@
 /* On body, not :root: Chrome's extension-page defaults set body { font-size: 75% }. */
 body {
   margin: 0;
-  font: 14px/1.45 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font:
+    14px/1.45 system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
 }
 
 main {

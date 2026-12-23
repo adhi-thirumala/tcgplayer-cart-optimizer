@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest';
+import { describe, expect, it } from '@/effect-test';
 import { Option, Schema } from 'effect';
 import {
   type CartAddResult,
@@ -277,7 +277,9 @@ describe('transition', () => {
       session,
       error: 'solver',
     });
-    expect(transition({ _tag: 'Applying', session, plan: samplePlan, progress: cartProgress }, { _tag: 'Failed', error: 'partial' })).toEqual({
+    expect(
+      transition({ _tag: 'Applying', session, plan: samplePlan, progress: cartProgress }, { _tag: 'Failed', error: 'partial' }),
+    ).toEqual({
       _tag: 'Planned',
       session,
       plan: samplePlan,

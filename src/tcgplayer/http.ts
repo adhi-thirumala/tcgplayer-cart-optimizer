@@ -111,9 +111,7 @@ export class ConcurrencyPool {
   };
 
   readonly withPermit = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    Effect.uninterruptibleMask((restore) =>
-      restore(this.acquire).pipe(Effect.andThen(Effect.ensuring(restore(effect), this.release))),
-    );
+    Effect.uninterruptibleMask((restore) => restore(this.acquire).pipe(Effect.andThen(Effect.ensuring(restore(effect), this.release))));
 }
 
 const Envelope = <S extends Schema.Top>(result: S) =>
@@ -138,7 +136,11 @@ export class TcgHttp extends Context.Service<
   TcgHttp,
   {
     /** Runs `request` and decodes its JSON body; `endpoint` names it in errors. */
-    json<S extends Schema.Top>(endpoint: string, request: HttpClientRequest.HttpClientRequest, schema: S): Effect.Effect<S['Type'], TcgError, S['DecodingServices']>;
+    json<S extends Schema.Top>(
+      endpoint: string,
+      request: HttpClientRequest.HttpClientRequest,
+      schema: S,
+    ): Effect.Effect<S['Type'], TcgError, S['DecodingServices']>;
     /** The envelope as decoded, for callers that read `errors` themselves. */
     envelope<S extends Schema.Top>(
       endpoint: string,
@@ -146,7 +148,11 @@ export class TcgHttp extends Context.Service<
       result: S,
     ): Effect.Effect<Envelope<S['Type']>, TcgError, S['DecodingServices']>;
     /** The first result of an enveloped response; fails on reported errors or no result. */
-    first<S extends Schema.Top>(endpoint: string, request: HttpClientRequest.HttpClientRequest, result: S): Effect.Effect<S['Type'], TcgError, S['DecodingServices']>;
+    first<S extends Schema.Top>(
+      endpoint: string,
+      request: HttpClientRequest.HttpClientRequest,
+      result: S,
+    ): Effect.Effect<S['Type'], TcgError, S['DecodingServices']>;
     /** Raw `results[0]` from an enveloped JSON response (caller validates fields directly). */
     firstRaw(endpoint: string, request: HttpClientRequest.HttpClientRequest): Effect.Effect<unknown, TcgError>;
     /** Runs `request` for its effect and ignores the body. */
@@ -155,24 +161,24 @@ export class TcgHttp extends Context.Service<
 >()('tcgplayer/TcgHttp') {
   static layerWithFetch(fetchImpl: typeof fetch) {
     return Layer.effect(
-    TcgHttp,
-    Effect.gen(function* () {
-      const searchPool = new ConcurrencyPool(SEARCH_POOL_MAX, SEARCH_POOL_MIN);
-      const sellerPool = new ConcurrencyPool(SELLER_POOL_MAX, SELLER_POOL_MIN);
-      const otherPool = new ConcurrencyPool(OTHER_POOL_MAX, OTHER_POOL_MIN);
-      const poolFor = (url: string) =>
-        url.includes('mp-search-api.tcgplayer.com') ? searchPool : url.includes('mpapi.tcgplayer.com') ? sellerPool : otherPool;
+      TcgHttp,
+      Effect.gen(function* () {
+        const searchPool = new ConcurrencyPool(SEARCH_POOL_MAX, SEARCH_POOL_MIN);
+        const sellerPool = new ConcurrencyPool(SELLER_POOL_MAX, SELLER_POOL_MIN);
+        const otherPool = new ConcurrencyPool(OTHER_POOL_MAX, OTHER_POOL_MIN);
+        const poolFor = (url: string) =>
+          url.includes('mp-search-api.tcgplayer.com') ? searchPool : url.includes('mpapi.tcgplayer.com') ? sellerPool : otherPool;
 
-      // Acquire per-host permits inside retryTransient so backoff sleeps never hold slots.
-      const client = (yield* HttpClient.HttpClient).pipe(
-        HttpClient.filterStatusOk,
-        HttpClient.transform((effect, request) => {
-          const pool = poolFor(request.url);
-          return pool.withPermit(
-            effect.pipe(
-              Effect.tap(() => Effect.sync(pool.onSuccess)),
-              Effect.tapError((cause) =>
-                Effect.sync(() => {
+        // Acquire per-host permits inside retryTransient so backoff sleeps never hold slots.
+        const client = (yield* HttpClient.HttpClient).pipe(
+          HttpClient.filterStatusOk,
+          HttpClient.transform((effect, request) => {
+            const pool = poolFor(request.url);
+            return pool.withPermit(
+              effect.pipe(
+                Effect.tap(() => Effect.sync(pool.onSuccess)),
+                Effect.tapError((cause) =>
+                  Effect.sync(() => {
                     if (
                       cause.reason._tag === 'StatusCodeError' &&
                       (cause.reason.response.status === 429 || cause.reason.response.status === 503)
@@ -185,80 +191,86 @@ export class TcgHttp extends Context.Service<
             );
           }),
           HttpClient.retryTransient({ schedule: Schedule.exponential('500 millis').pipe(Schedule.jittered), times: 5 }),
-        // TCGplayer's CORS policy rejects the `b3` and `traceparent` headers.
-        HttpClient.transformResponse(Effect.provideService(HttpClient.TracerPropagationEnabled, false)),
-      );
-
-      // A rejected status keeps the start of its body: that is where TCGplayer says why.
-      const failed = (endpoint: string) => (cause: HttpClientError.HttpClientError | Schema.SchemaError | { readonly message: string }) => {
-        const message = `TCGplayer ${endpoint} failed: ${cause.message}`;
-        const response = 'reason' in cause && cause.reason._tag === 'StatusCodeError' ? cause.reason.response : undefined;
-        return (response ? response.text.pipe(Effect.map((body) => `${message}: ${body.slice(0, 300)}`), Effect.orElseSucceed(() => message)) : Effect.succeed(message)).pipe(
-          Effect.flatMap((full) => Effect.fail(new TcgError({ message: full }))),
-        );
-      };
-
-      const json = <S extends Schema.Top>(endpoint: string, request: HttpClientRequest.HttpClientRequest, schema: S) =>
-        client.execute(request).pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(schema)), Effect.catch(failed(endpoint)));
-
-      const envelope = <S extends Schema.Top>(endpoint: string, request: HttpClientRequest.HttpClientRequest, result: S) =>
-        json(endpoint, request, Envelope(result));
-
-      const transientEnvelopeSchedule = Schedule.exponential('250 millis');
-      // TCGplayer's Kestrel gateway wraps transient Elasticsearch 5xx/429 glitches inside HTTP 200 envelopes.
-      const isTransientEnvelope = (message: string) =>
-        message.endsWith('response had no results') || /Status:\s*(429|5\d\d)\b|exceptional case occurred/i.test(message);
-
-      const first = <S extends Schema.Top>(endpoint: string, request: HttpClientRequest.HttpClientRequest, result: S) =>
-        envelope(endpoint, request, result).pipe(
-          Effect.flatMap(({ errors, results }) => {
-            const reported = envelopeErrors(errors);
-            if (reported) {
-              if (isTransientEnvelope(reported)) poolFor(request.url).onThrottle(250);
-              return failed(endpoint)({ message: reported });
-            }
-            const value = results?.[0];
-            if (value === undefined) {
-              poolFor(request.url).onThrottle(250);
-              return failed(endpoint)({ message: 'response had no results' });
-            }
-            return Effect.succeed(value);
-          }),
-          Effect.retry({ schedule: transientEnvelopeSchedule, times: 3, while: (err) => isTransientEnvelope(err.message) }),
+          // TCGplayer's CORS policy rejects the `b3` and `traceparent` headers.
+          HttpClient.transformResponse(Effect.provideService(HttpClient.TracerPropagationEnabled, false)),
         );
 
-      const firstRaw = (endpoint: string, request: HttpClientRequest.HttpClientRequest) =>
-        client.execute(request).pipe(
-          Effect.flatMap((response) => response.json),
-          Effect.catch(failed(endpoint)),
-          Effect.flatMap((body) => {
-            if (!body || typeof body !== 'object') return failed(endpoint)({ message: 'expected JSON object' });
-            const env = body as Envelope<unknown>;
-            const reported = envelopeErrors(env.errors);
-            if (reported) {
-              if (isTransientEnvelope(reported)) poolFor(request.url).onThrottle(250);
-              return failed(endpoint)({ message: reported });
-            }
-            const value = Array.isArray(env.results) ? env.results[0] : undefined;
-            if (value === undefined) {
-              poolFor(request.url).onThrottle(250);
-              return failed(endpoint)({ message: 'response had no results' });
-            }
-            return Effect.succeed(value);
-          }),
-          Effect.retry({ schedule: transientEnvelopeSchedule, times: 3, while: (err) => isTransientEnvelope(err.message) }),
-        );
+        // A rejected status keeps the start of its body: that is where TCGplayer says why.
+        const failed =
+          (endpoint: string) => (cause: HttpClientError.HttpClientError | Schema.SchemaError | { readonly message: string }) => {
+            const message = `TCGplayer ${endpoint} failed: ${cause.message}`;
+            const response = 'reason' in cause && cause.reason._tag === 'StatusCodeError' ? cause.reason.response : undefined;
+            return (
+              response
+                ? response.text.pipe(
+                    Effect.map((body) => `${message}: ${body.slice(0, 300)}`),
+                    Effect.orElseSucceed(() => message),
+                  )
+                : Effect.succeed(message)
+            ).pipe(Effect.flatMap((full) => Effect.fail(new TcgError({ message: full }))));
+          };
 
-      const send = (endpoint: string, request: HttpClientRequest.HttpClientRequest) =>
-        client.execute(request).pipe(Effect.asVoid, Effect.catch(failed(endpoint)));
+        const json = <S extends Schema.Top>(endpoint: string, request: HttpClientRequest.HttpClientRequest, schema: S) =>
+          client.execute(request).pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(schema)), Effect.catch(failed(endpoint)));
 
-      return TcgHttp.of({ json, envelope, first, firstRaw, send });
-    }),
-  ).pipe(
-    Layer.provide(FetchHttpClient.layer),
-    Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetchImpl)),
-    Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { credentials: 'include' })),
-  );
+        const envelope = <S extends Schema.Top>(endpoint: string, request: HttpClientRequest.HttpClientRequest, result: S) =>
+          json(endpoint, request, Envelope(result));
+
+        const transientEnvelopeSchedule = Schedule.exponential('250 millis');
+        // TCGplayer's Kestrel gateway wraps transient Elasticsearch 5xx/429 glitches inside HTTP 200 envelopes.
+        const isTransientEnvelope = (message: string) =>
+          message.endsWith('response had no results') || /Status:\s*(429|5\d\d)\b|exceptional case occurred/i.test(message);
+
+        const first = <S extends Schema.Top>(endpoint: string, request: HttpClientRequest.HttpClientRequest, result: S) =>
+          envelope(endpoint, request, result).pipe(
+            Effect.flatMap(({ errors, results }) => {
+              const reported = envelopeErrors(errors);
+              if (reported) {
+                if (isTransientEnvelope(reported)) poolFor(request.url).onThrottle(250);
+                return failed(endpoint)({ message: reported });
+              }
+              const value = results?.[0];
+              if (value === undefined) {
+                poolFor(request.url).onThrottle(250);
+                return failed(endpoint)({ message: 'response had no results' });
+              }
+              return Effect.succeed(value);
+            }),
+            Effect.retry({ schedule: transientEnvelopeSchedule, times: 3, while: (err) => isTransientEnvelope(err.message) }),
+          );
+
+        const firstRaw = (endpoint: string, request: HttpClientRequest.HttpClientRequest) =>
+          client.execute(request).pipe(
+            Effect.flatMap((response) => response.json),
+            Effect.catch(failed(endpoint)),
+            Effect.flatMap((body) => {
+              if (!body || typeof body !== 'object') return failed(endpoint)({ message: 'expected JSON object' });
+              const env = body as Envelope<unknown>;
+              const reported = envelopeErrors(env.errors);
+              if (reported) {
+                if (isTransientEnvelope(reported)) poolFor(request.url).onThrottle(250);
+                return failed(endpoint)({ message: reported });
+              }
+              const value = Array.isArray(env.results) ? env.results[0] : undefined;
+              if (value === undefined) {
+                poolFor(request.url).onThrottle(250);
+                return failed(endpoint)({ message: 'response had no results' });
+              }
+              return Effect.succeed(value);
+            }),
+            Effect.retry({ schedule: transientEnvelopeSchedule, times: 3, while: (err) => isTransientEnvelope(err.message) }),
+          );
+
+        const send = (endpoint: string, request: HttpClientRequest.HttpClientRequest) =>
+          client.execute(request).pipe(Effect.asVoid, Effect.catch(failed(endpoint)));
+
+        return TcgHttp.of({ json, envelope, first, firstRaw, send });
+      }),
+    ).pipe(
+      Layer.provide(FetchHttpClient.layer),
+      Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetchImpl)),
+      Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { credentials: 'include' })),
+    );
   }
 
   static readonly layer = TcgHttp.layerWithFetch(pageFetch);

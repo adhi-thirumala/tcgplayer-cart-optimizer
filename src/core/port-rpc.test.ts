@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest';
+import { describe, expect, it } from '@/effect-test';
 import { Deferred, Effect, Fiber, Layer, Schema, Stream } from 'effect';
 import { Rpc, RpcClient, RpcGroup, RpcServer } from 'effect/rpc';
 import { portClientProtocol, portServerProtocol } from './port-rpc';
@@ -82,7 +82,9 @@ const setup = Effect.gen(function* () {
   );
   const [client, server] = portPair('test');
   for (const fn of connectListeners) fn(server.port);
-  const rpc = yield* RpcClient.make(Rpcs).pipe(Effect.provideServiceEffect(RpcClient.Protocol, portClientProtocol(client.port, 'connection lost')));
+  const rpc = yield* RpcClient.make(Rpcs).pipe(
+    Effect.provideServiceEffect(RpcClient.Protocol, portClientProtocol(client.port, 'connection lost')),
+  );
   return { rpc, client, started, interrupted };
 });
 

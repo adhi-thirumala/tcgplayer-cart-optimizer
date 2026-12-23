@@ -66,12 +66,7 @@ export const MAX_TEAM = 16;
 /** Shared memory for a team of `followers + 1` members solving the packed `words`.
  * When `reuse` is provided from a cleanly completed prior solve and is large
  * enough, resets only the header to avoid OS page faults and TLB shootdowns. */
-export function createTeam(
-  words: Int32Array,
-  followers: number,
-  start: number,
-  reuse?: SharedArrayBuffer | null,
-): SharedArrayBuffer {
+export function createTeam(words: Int32Array, followers: number, start: number, reuse?: SharedArrayBuffer | null): SharedArrayBuffer {
   const [reqs = 0, sellers = 0, , rows = 0] = words;
   // A prepared market keeps a subset of the packed shops, groups and rows; these
   // bound the encodings in team.rs (1 word per market field, 2 words per job field).

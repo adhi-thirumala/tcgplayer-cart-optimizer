@@ -111,14 +111,19 @@ export const handleResponse =
 
 /** Runs a job synchronously on this thread's solver instance, leading `team`
  * if given (see `createTeam`). True when proven optimal. */
-export function runJob(highs: Highs | undefined, job: SolveJob, onEvent: (event: KernelEvent) => void,
-  team?: SharedArrayBuffer): boolean {
+export function runJob(highs: Highs | undefined, job: SolveJob, onEvent: (event: KernelEvent) => void, team?: SharedArrayBuffer): boolean {
   const deadline = clock() + 1000 * job.timeLimitSec;
-  return solveMarket(job.words, job.start, deadline, {
-    highs,
-    incumbent: (pairs) => onEvent({ _tag: 'Pairs', pairs: Array.from(pairs) }),
-    floor: (value) => onEvent({ _tag: 'Floor', cents: value }),
-  }, team);
+  return solveMarket(
+    job.words,
+    job.start,
+    deadline,
+    {
+      highs,
+      incumbent: (pairs) => onEvent({ _tag: 'Pairs', pairs: Array.from(pairs) }),
+      floor: (value) => onEvent({ _tag: 'Floor', cents: value }),
+    },
+    team,
+  );
 }
 
 /** Turns solver reports for a packed market into solve events and the final plan. */
@@ -128,10 +133,15 @@ export function tracker(packed: PackedMarket, timeLimitSec: number, onEvent: (ev
   let best: Plan | null = null;
   let missing = Infinity;
   let floor = 0;
-  const report = () => onEvent({
-    _tag: 'Solving', elapsedSec: (performance.now() - begin) / 1000, reportedAt: Date.now(),
-    timeLimitSec, best: best?.total ?? null, floor: floor / 100,
-  });
+  const report = () =>
+    onEvent({
+      _tag: 'Solving',
+      elapsedSec: (performance.now() - begin) / 1000,
+      reportedAt: Date.now(),
+      timeLimitSec,
+      best: best?.total ?? null,
+      floor: floor / 100,
+    });
   const publish = (plan: Plan) => {
     const n = plan.shortfall.reduce((sum, x) => sum + x.missing, 0);
     if (n > missing || (n === missing && best && plan.total >= best.total)) return;
@@ -143,8 +153,12 @@ export function tracker(packed: PackedMarket, timeLimitSec: number, onEvent: (ev
   const { startPlan } = packed;
   if (startPlan) publish(startPlan);
   return {
-    job: { _tag: 'Solve', words: packed.words, start: startPlan?.shortfall.length === 0 ? cents(startPlan.total) : -1,
-      timeLimitSec } satisfies SolveJob,
+    job: {
+      _tag: 'Solve',
+      words: packed.words,
+      start: startPlan?.shortfall.length === 0 ? cents(startPlan.total) : -1,
+      timeLimitSec,
+    } satisfies SolveJob,
     accept: (event: KernelEvent) => {
       if (event._tag === 'Pairs') publish(decode(event.pairs));
       else if (event.cents > floor) {
@@ -163,7 +177,12 @@ export function tracker(packed: PackedMarket, timeLimitSec: number, onEvent: (ev
 }
 
 /** Solves a packed market and materializes its plans on the calling thread. */
-export function solvePacked(highs: Highs, packed: PackedMarket, timeLimitSec: number, onEvent: (event: SolveEvent) => void = () => undefined) {
+export function solvePacked(
+  highs: Highs,
+  packed: PackedMarket,
+  timeLimitSec: number,
+  onEvent: (event: SolveEvent) => void = () => undefined,
+) {
   const track = tracker(packed, timeLimitSec, onEvent);
   return track.finish(runJob(highs, track.job, track.accept));
 }

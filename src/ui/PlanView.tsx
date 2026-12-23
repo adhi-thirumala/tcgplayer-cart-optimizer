@@ -41,7 +41,15 @@ export function TimedOutNotice({ session, optimizer, busy }: { session: Session;
       <p>The solver hit its time limit, so a cheaper plan may exist.</p>
       <label>
         Keep going for{' '}
-        <input type="number" min={1} step={10} value={seconds} disabled={busy} onChange={(e) => setSeconds(e.currentTarget.valueAsNumber)} /> s
+        <input
+          type="number"
+          min={1}
+          step={10}
+          value={seconds}
+          disabled={busy}
+          onChange={(e) => setSeconds(e.currentTarget.valueAsNumber)}
+        />{' '}
+        s
       </label>
       <button type="button" disabled={busy || !(seconds >= 1)} onClick={() => optimizer.keepSolving(seconds)}>
         Keep going
@@ -129,7 +137,8 @@ export function PlanView({ plan, session, optimizer, busy }: { plan: Plan; sessi
           <h3 id="confirm-title">Replace your cart?</h3>
           <p>
             Every item in your TCGplayer cart will be removed and replaced with{' '}
-            {plan.orders.length === 1 ? 'this package' : `these ${plan.orders.length} packages`} ({money(plan.total)}). Saved-for-later items stay.
+            {plan.orders.length === 1 ? 'this package' : `these ${plan.orders.length} packages`} ({money(plan.total)}). Saved-for-later
+            items stay.
           </p>
           <div className="actions">
             <button value="cancel" autoFocus>

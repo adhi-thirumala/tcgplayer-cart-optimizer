@@ -44,8 +44,7 @@ export function AppliedView({
           <ul>
             {short.map((r) => (
               <li key={keyOf(r.request)}>
-                {describe(r.request)}:{' '}
-                {r._tag === 'Added' ? `${r.quantityInCart}/${r.request.quantity} added` : `not added (${r.reason})`}
+                {describe(r.request)}: {r._tag === 'Added' ? `${r.quantityInCart}/${r.request.quantity} added` : `not added (${r.reason})`}
               </li>
             ))}
           </ul>
