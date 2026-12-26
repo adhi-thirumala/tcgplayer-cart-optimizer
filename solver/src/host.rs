@@ -54,16 +54,17 @@ mod imp {
             rows: usize,
             nnz: usize,
             cost: *const f64,
-            upper: *const f64,
+            cap: *const f64,
             lo: *const f64,
             hi: *const f64,
             starts: *const i32,
             index: *const i32,
             value: *const f64,
-            ids: *const i32,
-            penalty: f64,
+            bought: *const i32,
+            takes: *const i32,
+            most: f64,
             seconds: f64,
-        ) -> i32;
+        ) -> f64;
         fn shared() -> i32;
         fn followers() -> i32;
         fn post_market(words: *const i32, len: usize);
@@ -110,37 +111,28 @@ mod imp {
         unsafe { progress(cents) }
     }
 
-    /// JS borrows these slices during the call and reports incumbents itself.
-    #[allow(clippy::too_many_arguments)]
-    pub fn mip(
-        cost: &[f64],
-        upper: &[f64],
-        lo: &[f64],
-        hi: &[f64],
-        starts: &[i32],
-        index: &[i32],
-        value: &[f64],
-        ids: &[i32],
-        penalty: f64,
-        seconds: f64,
-    ) -> bool {
-        unsafe {
+    /// The optimal cost of `a`, if found within `seconds`. JS borrows the model
+    /// during the call and reports incumbents itself, and bounds up to `most`.
+    pub fn mip(a: &crate::mip::Matrix, most: f64, seconds: f64) -> Option<f64> {
+        let cost = unsafe {
             milp(
-                cost.len(),
-                lo.len(),
-                value.len(),
-                cost.as_ptr(),
-                upper.as_ptr(),
-                lo.as_ptr(),
-                hi.as_ptr(),
-                starts.as_ptr(),
-                index.as_ptr(),
-                value.as_ptr(),
-                ids.as_ptr(),
-                penalty,
+                a.cost.len(),
+                a.lo.len(),
+                a.value.len(),
+                a.cost.as_ptr(),
+                a.cap.as_ptr(),
+                a.lo.as_ptr(),
+                a.hi.as_ptr(),
+                a.starts.as_ptr(),
+                a.index.as_ptr(),
+                a.value.as_ptr(),
+                a.bought.as_ptr(),
+                a.takes.as_ptr(),
+                most,
                 seconds,
-            ) == 1
-        }
+            )
+        };
+        (!cost.is_nan()).then_some(cost)
     }
 
     /// The cheapest plan cost any team member has reported, or i32::MAX.
@@ -396,21 +388,9 @@ mod imp {
         with_log(|log| log.floor = log.floor.max(cents));
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn mip(
-        _: &[f64],
-        _: &[f64],
-        _: &[f64],
-        _: &[f64],
-        _: &[i32],
-        _: &[i32],
-        _: &[f64],
-        _: &[i32],
-        _: f64,
-        _: f64,
-    ) -> bool {
+    pub fn mip(_: &crate::mip::Matrix, _: f64, _: f64) -> Option<f64> {
         with_log(|log| log.mip = true);
-        false
+        None
     }
 
     pub fn best() -> i32 {

@@ -253,8 +253,9 @@ fn build_general(
 
 // Header: requirements, sellers, package limit, row count, fractional flag.
 // Then demands, (under, over, target) per seller and (seller, req, price,
-// quantity, listing index) per eligible listing. A fractional market appends
-// each row's exact price in cents as a little-endian f64 in two words.
+// quantity, listing index) per eligible listing. A fractional market, where
+// some order's subtotal is not a sum of whole-cent prices, appends each row's
+// exact price in cents as a little-endian f64 in two words (see `rounded`).
 pub fn parse(words: &[i32]) -> Parsed<'_> {
     let r = words[0] as usize;
     let s = words[1] as usize;

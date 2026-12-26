@@ -355,6 +355,9 @@ pub fn follow() {
         match r.int() {
             TREE => {
                 let tree = tree(&mut r);
+                // The leader may search for a plan below a target no plan has met yet.
+                let best = state.best;
+                state.best = best.min(tree.shape);
                 residual::search(
                     m,
                     &tree.credits,
@@ -366,6 +369,9 @@ pub fn follow() {
                     tree.shape,
                     residual::Share::Follow,
                 );
+                if state.best == tree.shape {
+                    state.best = best;
+                }
             }
             ROUND => {
                 let deadline = r.float();

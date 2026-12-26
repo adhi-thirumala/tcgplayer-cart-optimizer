@@ -28,7 +28,9 @@ export interface PackedMarket {
   readonly startPlan: Plan | null;
 }
 
-export const cents = (amount: number) => Math.round(amount * 100);
+/** Nearest whole cent of an amount in fractional cents, half up whatever the float noise. */
+const wholeCents = (exact: number) => Math.floor(exact + 0.5 + 1e-6);
+export const cents = (amount: number) => wholeCents(amount * 100);
 export const money = (amount: number) => cents(amount) / 100;
 
 /** Shipping a seller charges for an order with this item subtotal. */
@@ -157,6 +159,13 @@ function validateStart(
   return limit !== null && plan.orders.length > limit ? null : plan;
 }
 
+/** Whether every quantity up to `units` at `exact` cents rounds to that many times the rounded price. */
+function roundsPerCopy(exact: number, units: number): boolean {
+  const price = wholeCents(exact);
+  for (let q = 1; q <= units; q++) if (wholeCents(q * exact) !== q * price) return false;
+  return true;
+}
+
 /** Apply the UI filters and convert string keys to dense indices. Rust groups
  * stock, screens the market, and constructs the seed and proof prices. */
 export function packMarket(input: SolveInput): PackedMarket | null {
@@ -251,7 +260,8 @@ export function packMarket(input: SolveInput): PackedMarket | null {
     }
     j += 3;
   }
-  let fractional = false;
+  /** Offsets in `data` of rows priced in fractions of a cent. */
+  const subCent: number[] = [];
   const nListings = listings.length;
   const reqTableLen = reqTable ? reqTable.length : 0;
   const shopTableLen = shopTable ? shopTable.length : 0;
@@ -275,7 +285,7 @@ export function packMarket(input: SolveInput): PackedMarket | null {
       const scaled = row.price * 100;
       const price = scaled >= 0 && scaled < 2147483647 ? (scaled + 0.5) | 0 : Math.round(scaled);
       const diff = scaled - price;
-      if (diff > 1e-6 || diff < -1e-6) fractional = true;
+      if (diff > 1e-6 || diff < -1e-6) subCent.push(j);
       data[j] = shop;
       data[j + 1] = req;
       data[j + 2] = price;
@@ -315,7 +325,7 @@ export function packMarket(input: SolveInput): PackedMarket | null {
       }
       const scaled = row.price * 100;
       const price = Math.round(scaled);
-      if (scaled !== price && Math.abs(scaled - price) > 1e-6) fractional = true;
+      if (scaled !== price && Math.abs(scaled - price) > 1e-6) subCent.push(j);
       data[j] = shop;
       data[j + 1] = req;
       data[j + 2] = price;
@@ -339,7 +349,7 @@ export function packMarket(input: SolveInput): PackedMarket | null {
       if (quantity < row.quantity) capped[i] = { ...row, quantity };
       const scaled = row.price * 100;
       const price = Math.round(scaled);
-      if (Math.abs(scaled - price) > 1e-6) fractional = true;
+      if (Math.abs(scaled - price) > 1e-6) subCent.push(j);
       data[j++] = directShop;
       data[j++] = reqOf.get(row.productId)!;
       data[j++] = price;
@@ -351,16 +361,29 @@ export function packMarket(input: SolveInput): PackedMarket | null {
   }
   const count = (j - header) / 5;
   data[3] = count;
-  data[4] = Number(fractional);
+  // An order's subtotal is rounded once. With one sub-cent row that rounds the
+  // same per copy, the order still costs whole cents per copy; only the other
+  // shops need their exact prices.
+  const subCentRows = new Map<number, number>();
+  for (const at of subCent) subCentRows.set(data[at]!, (subCentRows.get(data[at]!) ?? 0) + 1);
+  const inexact = new Set<number>();
+  for (const at of subCent) {
+    const exact = listings[data[at + 4]!]!.price * 100;
+    data[at + 2] = wholeCents(exact);
+    const units = Math.min(data[at + 3]!, requirements[data[at + 1]!]!.quantity);
+    if (subCentRows.get(data[at]!)! > 1 || !roundsPerCopy(exact, units)) inexact.add(data[at]!);
+  }
+  data[4] = Number(inexact.size > 0);
   let words = data.subarray(0, j);
-  if (fractional) {
-    // Exact cents per row for the general model, as little-endian f64 words.
+  if (inexact.size > 0) {
+    // Exact cents per row, as little-endian f64 words.
     words = new Int32Array(j + 2 * count);
     words.set(data.subarray(0, j));
     const exact = new Float64Array(1);
     const halves = new Int32Array(exact.buffer);
     for (let row = 0; row < count; row++) {
-      exact[0] = listings[data[header + 5 * row + 4]!]!.price * 100;
+      const at = header + 5 * row;
+      exact[0] = inexact.has(data[at]!) ? listings[data[at + 4]!]!.price * 100 : data[at + 2]!;
       words[j++] = halves[0]!;
       words[j++] = halves[1]!;
     }

@@ -39,6 +39,13 @@ pub struct Market {
     pub limit: usize,
 }
 
+impl Market {
+    /// Whether the package limit can rule a plan out.
+    pub fn limited(&self) -> bool {
+        self.limit < self.shops.len().min(self.need.iter().sum())
+    }
+}
+
 /// A shop header for a compact parsed market: `end` marks its slice end in `seller_rows`.
 #[derive(Clone, Copy, Debug)]
 pub struct Seller {

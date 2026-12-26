@@ -1,7 +1,8 @@
 import Std
 
 /-!
-Integer-cent pruning for `solver/src/residual.rs` and `solver/src/allocate.rs`. A branch has already chosen
+Integer-cent pruning for `solver/src/residual.rs`, `solver/src/allocate.rs` and,
+at the end, `solver/src/orders.rs` and `solver/src/mip.rs`. A branch has already chosen
 its shops and shipping tiers. Stock is expanded into individual copies, so a
 sublist enforces both integrality and availability. A repeated card ID in the
 demand list represents another required copy. Credits can be any signed
@@ -282,5 +283,72 @@ theorem merge_lower {a b xs ys : List Int} (q : Nat) (count : xs.length + ys.len
   have hx := cheapest_prefix ax asort
   have hy := cheapest_prefix byy bsort
   omega
+
+/-- One shop's part in a plan: `low` bounds from below what the shop adds to
+    any plan, and `adds` is what it adds to this one, both as reduced costs. -/
+structure Part where
+  low : Int
+  adds : Int
+
+private theorem parts_lower {parts : List Part} (sound : ∀ x ∈ parts, x.low ≤ x.adds) :
+    total Part.low parts ≤ total Part.adds parts := by
+  induction parts with
+  | nil => exact Int.le_refl _
+  | cons x xs ih =>
+    have h := sound x (by simp)
+    have t := ih (fun y hy => sound y (by simp [hy]))
+    simp only [total]
+    omega
+
+/-- `orders::within`: an order that lifts the floor past `cap` when it replaces
+    its own shop's bound is in no plan of at most `cap`. `before` and `after`
+    are the plan's other shops; `credit` is what the credits pay for the demand. -/
+theorem order_excluded (credit cap : Int) (before after : List Part) (own : Part)
+    (sound : ∀ x ∈ before ++ after, x.low ≤ x.adds)
+    (past : credit + total Part.low (before ++ own :: after) + (own.adds - own.low) > cap) :
+    credit + total Part.adds (before ++ own :: after) > cap := by
+  have h := parts_lower sound
+  simp only [total_append, total] at *
+  omega
+
+/-- `package`: at most `limit` shops ship. Charging every shop `fee` and
+    crediting `limit` of them back still bounds the shops that do. -/
+theorem limit_lower (fee : Int) (limit : Nat) (nonnegative : 0 ≤ fee)
+    {used shops : List Int} (avail : used.Sublist shops) (few : used.length ≤ limit) :
+    total (fun x => min 0 (x + fee)) shops - fee * limit ≤ total id used := by
+  have aux : total (fun x => min 0 (x + fee)) shops ≤ total id used + fee * used.length := by
+    clear few
+    induction avail with
+    | slnil => simp [total]
+    | cons x _ ih =>
+      have := Int.min_le_left 0 (x + fee)
+      simp only [total]
+      omega
+    | cons₂ x _ ih =>
+      have := Int.min_le_right 0 (x + fee)
+      simp only [total, id_eq, List.length_cons, Int.natCast_add, Int.mul_add] at *
+      omega
+  have := Int.mul_le_mul_of_nonneg_left (Int.ofNat_le.mpr few) nonnegative
+  omega
+
+/-- A step of `mip::close`. Its model holds every plan of at most `top` cents
+    (`complete`), only real plans (`real`), and a stand-in costing `top + 1`.
+    If the cheapest choice is a plan, it is optimal; if it is the stand-in, no
+    plan costs less than `top + 1`. -/
+theorem step_sound (plan model : Int → Prop) (top cheapest : Int)
+    (complete : ∀ c, plan c → c ≤ top → model c) (real : ∀ c, model c → plan c)
+    (chosen : model cheapest ∨ cheapest = top + 1)
+    (least : ∀ c, model c → cheapest ≤ c) (standIn : cheapest ≤ top + 1) :
+    (cheapest ≤ top → plan cheapest ∧ ∀ c, plan c → cheapest ≤ c) ∧
+      (cheapest = top + 1 → ∀ c, plan c → top + 1 ≤ c) := by
+  have bound : ∀ c, plan c → cheapest ≤ c := by
+    intro c hc
+    by_cases h : c ≤ top
+    · exact least c (complete c hc h)
+    · omega
+  refine ⟨fun h => ⟨?_, bound⟩, fun h c hc => h ▸ bound c hc⟩
+  rcases chosen with hm | he
+  · exact real _ hm
+  · omega
 
 end CartBounds

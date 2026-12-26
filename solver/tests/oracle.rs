@@ -959,3 +959,85 @@ fn staged_chunk_matches_exact() {
         "expected quantum-induced chunk/leaf splits"
     );
 }
+
+/// Subtotals are rounded once per order. A proof on the whole-cent relaxation
+/// must hold for exact sub-cent prices; the general model takes the rest.
+#[test]
+fn sub_cent_prices_match_exhaustive_search() {
+    let mut rng = Rng(0x5bce);
+    let (mut proven, mut open) = (0, 0);
+    for case in 0..3000 {
+        let mut c = Case::random(&mut rng);
+        if c.listings.len() > 8 {
+            continue;
+        }
+        c.limit = usize::MAX;
+        // Eighths are exact in binary, and include the half-cent ties.
+        let eighths: Vec<i32> = c
+            .listings
+            .iter()
+            .map(|l| 8 * l.price + rng.below(3) as i32 * rng.below(8) as i32 % 8)
+            .collect();
+        let cost = |takes: &[usize]| -> Option<i32> {
+            c.cost(takes)?;
+            let mut sub = vec![0; c.rules.len()];
+            for ((l, &q), &p) in c.listings.iter().zip(takes).zip(&eighths) {
+                sub[l.shop] += p * q as i32;
+            }
+            Some(
+                sub.iter()
+                    .zip(&c.rules)
+                    .filter(|(&s, _)| s > 0)
+                    .map(|(&s, [under, over, target])| {
+                        let paid = (s + 4) / 8;
+                        paid + if paid >= *target { over } else { under }
+                    })
+                    .sum(),
+            )
+        };
+        let mut expected = i32::MAX;
+        let mut takes = vec![0; c.listings.len()];
+        'all: loop {
+            expected = expected.min(cost(&takes).unwrap_or(i32::MAX));
+            for i in 0..=takes.len() {
+                if i == takes.len() {
+                    break 'all;
+                }
+                if takes[i] < c.listings[i].qty.min(c.need[c.listings[i].req]) {
+                    takes[i] += 1;
+                    break;
+                }
+                takes[i] = 0;
+            }
+        }
+        let mut words = c.words();
+        words[4] = 1;
+        for &p in &eighths {
+            let bits = (p as f64 / 8.).to_bits();
+            words.extend([bits as i32, (bits >> 32) as i32]);
+        }
+        host::take();
+        let done = run(&words, -1, f64::INFINITY);
+        let log = host::take();
+        if c.listings.is_empty() {
+            continue;
+        }
+        for (_, reported, pairs) in &log.plans {
+            let mut takes = vec![0; c.listings.len()];
+            for p in pairs.as_chunks::<2>().0 {
+                takes[p[0]] += p[1];
+            }
+            assert_eq!(cost(&takes), Some(*reported), "case {case}: true cost");
+        }
+        let best = log.plans.iter().map(|p| p.1).min().expect("a plan");
+        assert!(log.floor <= expected as f64, "case {case}: floor");
+        if done {
+            assert_eq!(best, expected, "case {case}: not optimal");
+            proven += 1;
+        } else {
+            assert!(log.mip, "case {case}: gave up");
+            open += 1;
+        }
+    }
+    assert!(proven > 500 && open > 0, "{proven} proven, {open} open");
+}

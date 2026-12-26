@@ -6,6 +6,23 @@ use crate::State;
 use std::ops::Range;
 
 const MAX_SELLERS: usize = 96;
+
+/// The highest target up to `best` that `search` can settle, given the shops'
+/// prices and the bound `floor` they came with: few enough shops fit below it.
+pub fn reach(m: &Market, prices: &[Price], floor: i64, best: i32) -> i32 {
+    if prices.len() <= MAX_SELLERS {
+        return best;
+    }
+    let package = crate::package(m, prices);
+    let mut p: Vec<i64> = prices
+        .iter()
+        .map(|&p| crate::reduced(p) + package)
+        .collect();
+    let (_, &mut next, _) = p.select_nth_unstable(MAX_SELLERS);
+    // The largest cost whose cap leaves the next shop out.
+    let most = (floor.saturating_add(next) - 1).div_euclid(SCALE) + 1;
+    most.min(i64::from(best)) as i32
+}
 const HEURISTIC_NODES: usize = 16_384;
 /// Smaller trees take less time than waking a team.
 const SHARED_SELLERS: usize = 8;
@@ -1001,7 +1018,9 @@ pub fn prepare_tree(
     let restricted = picks.len() > MAX_SELLERS;
     if restricted {
         picks.sort_unstable_by(|a, b| b.usage.total_cmp(&a.usage).then(a.rank.cmp(&b.rank)));
-        picks.truncate(13);
+        // A cart that takes many packages needs every seller the master uses.
+        let used = picks.iter().take_while(|p| p.usage > 1e-6).count();
+        picks.truncate(used.clamp(13, MAX_SELLERS));
     }
     let heuristic = heuristic || restricted;
     let mut sellers = Vec::with_capacity(picks.len());

@@ -62,6 +62,17 @@ fn trim(shop: &mut Shop, need: &[usize]) {
 
 use crate::packed::{Compact, Large};
 
+/// Cents above its cheapest copies that the seed may value a slot at: what a
+/// copy can save in shipping depends on how many share a package, so try a few.
+const SEED_SLACK: [i32; 3] = [15, 50, 150];
+
+/// How far credits may rise above their start, given the average premium the
+/// seed plan pays per copy over the cheapest listings. Any credits yield a
+/// valid bound; this only sizes the ascent to the cart.
+fn reach(premium: i64) -> i64 {
+    (4 * SCALE).max(2 * premium)
+}
+
 // Savings against empty baskets, in which every slot is worth the ceiling.
 fn opening(units: &[Unit], ceiling: &[i32]) -> (i64, i64) {
     let mut gain = 0;
@@ -212,8 +223,16 @@ fn finishing_shop(
 }
 
 fn seed(f: &Compact, floors: &[i32]) -> (Option<Plan>, Vec<i32>) {
+    SEED_SLACK
+        .into_iter()
+        .map(|slack| seed_at(f, floors, slack))
+        .min_by_key(|(plan, _)| plan.as_ref().map_or(i32::MAX, |p| p.cost))
+        .unwrap()
+}
+
+fn seed_at(f: &Compact, floors: &[i32], slack: i32) -> (Option<Plan>, Vec<i32>) {
     const BLOCK: usize = 64;
-    let ceiling: Vec<_> = floors.iter().map(|f| f.saturating_add(15)).collect();
+    let ceiling: Vec<_> = floors.iter().map(|f| f.saturating_add(slack)).collect();
     let mut basket: Vec<Basket> = f.need.iter().map(|_| Basket::default()).collect();
     let mut slots = Vec::new();
     let mut start = vec![0; f.need.len()];
@@ -518,8 +537,8 @@ fn relax(
     delta
 }
 
-fn refine(f: &Compact, prices: &mut [i64], bounds: &mut Vec<i64>) -> i64 {
-    let ceiling: Vec<_> = prices.iter().map(|p| p + 4 * SCALE).collect();
+fn refine(f: &Compact, prices: &mut [i64], reach: i64, bounds: &mut Vec<i64>) -> i64 {
+    let ceiling: Vec<_> = prices.iter().map(|p| p + reach).collect();
     let mut active = Vec::new();
     let mut work = 0;
     let mut gradient = vec![0.0; prices.len()];
@@ -573,7 +592,7 @@ fn refine(f: &Compact, prices: &mut [i64], bounds: &mut Vec<i64>) -> i64 {
         if norm == 0.0 {
             break;
         }
-        let step = 1.8 * SCALE as f64 / ((1.0 + iter as f64 * 0.18) * norm);
+        let step = 0.45 * reach as f64 / ((1.0 + iter as f64 * 0.18) * norm);
         for k in 0..p.len() {
             p[k] = (p[k] + (step * direction[k]).round() as i64).clamp(0, ceiling[k]);
         }
@@ -660,12 +679,12 @@ pub fn prepare(f: Compact) -> (Market, Vec<i64>, Option<Plan>) {
             .map(|x| x.row.price as i64 * x.row.qty as i64)
             .sum();
         let units = f.need.iter().sum::<usize>() as i64;
-        let premium = (5 * SCALE).min((best.cost as i64 - floor) * 2 * SCALE / (3 * units));
+        let premium = (best.cost as i64 - floor) * 2 * SCALE / (3 * units);
         for (p, &winner) in pi.iter_mut().zip(&winning) {
             *p = (*p + premium + winner as i64 * SCALE) / 2;
         }
         let mut bounds = Vec::with_capacity(f.sellers.len());
-        let lower = refine(&f, &mut pi, &mut bounds);
+        let lower = refine(&f, &mut pi, reach(premium), &mut bounds);
         let gap = best.cost as i64 * SCALE - lower;
         let mut extra = Extras::default();
         let mut shops = Vec::new();
@@ -695,7 +714,7 @@ pub fn prepare(f: Compact) -> (Market, Vec<i64>, Option<Plan>) {
         }
         shops
     } else {
-        refine(&f, &mut pi, &mut Vec::new());
+        refine(&f, &mut pi, reach(0), &mut Vec::new());
         (0..f.sellers.len())
             .map(|s| f.shop(s, &mut row_buf, |_, rows| rows.len()))
             .collect()
@@ -1122,18 +1141,32 @@ fn finishing_shop_large(
     best.map(|(_, id)| id)
 }
 
-/// Heuristic seed for large-seller markets: pre-filters to sellers whose
-/// uncapped opening gain beats their minimum reachable shipping fee (capped to
-/// the top 512), then collects their complete rows once and returns the
-/// `SellerSubset` so `refine` and `screen` reuse it without re-scanning.
+/// The best of `seed_large_at` over `SEED_SLACK`.
 fn seed_large(
     f: &Large,
     floors: &[i32],
     map: &mut [i32],
 ) -> (Option<Plan>, Vec<i32>, SellerSubset) {
+    SEED_SLACK
+        .into_iter()
+        .map(|slack| seed_large_at(f, floors, slack, map))
+        .min_by_key(|(plan, ..)| plan.as_ref().map_or(i32::MAX, |p| p.cost))
+        .unwrap()
+}
+
+/// Heuristic seed for large-seller markets: pre-filters to sellers whose
+/// uncapped opening gain beats their minimum reachable shipping fee (capped to
+/// the top 512), then collects their complete rows once and returns the
+/// `SellerSubset` so `refine` and `screen` reuse it without re-scanning.
+fn seed_large_at(
+    f: &Large,
+    floors: &[i32],
+    slack: i32,
+    map: &mut [i32],
+) -> (Option<Plan>, Vec<i32>, SellerSubset) {
     const BLOCK: usize = 64;
     const CAP: usize = 512;
-    let ceiling: Vec<_> = floors.iter().map(|x| x.saturating_add(15)).collect();
+    let ceiling: Vec<_> = floors.iter().map(|x| x.saturating_add(slack)).collect();
     let r_raw = f.demand.len();
     let mut raw_ceil = vec![0i32; r_raw];
     for rq in 0..r_raw {
@@ -1354,6 +1387,7 @@ fn refine_refs<'a>(
     need: &[usize],
     prices: &mut [i64],
     ceiling: &[i64],
+    reach: i64,
     bounds: &mut Vec<i64>,
 ) -> i64 {
     let mut active = Vec::new();
@@ -1406,7 +1440,7 @@ fn refine_refs<'a>(
         if norm == 0.0 {
             break;
         }
-        let step = 1.8 * SCALE as f64 / ((1.0 + iter as f64 * 0.18) * norm);
+        let step = 0.45 * reach as f64 / ((1.0 + iter as f64 * 0.18) * norm);
         for k in 0..p.len() {
             p[k] = (p[k] + (step * direction[k]).round() as i64).clamp(0, ceiling[k]);
         }
@@ -1572,11 +1606,11 @@ pub fn prepare_large(f: Large) -> (Market, Vec<i64>, Option<Plan>) {
             .map(|x| x.row.price as i64 * x.row.qty as i64)
             .sum();
         let units = f.need.iter().sum::<usize>() as i64;
-        let premium = (5 * SCALE).min((best.cost as i64 - floor) * 2 * SCALE / (3 * units));
+        let premium = (best.cost as i64 - floor) * 2 * SCALE / (3 * units);
         for (p, &winner) in pi.iter_mut().zip(&winning) {
             *p = (*p + premium + winner as i64 * SCALE) / 2;
         }
-        let ceiling: Vec<_> = pi.iter().map(|p| p + 4 * SCALE).collect();
+        let ceiling: Vec<_> = pi.iter().map(|p| p + reach(premium)).collect();
         let approx = stream_bounds(&f, &ceiling);
 
         // Reuse `seed_sub` for any active or screen seller already collected.
@@ -1613,7 +1647,14 @@ pub fn prepare_large(f: Large) -> (Market, Vec<i64>, Option<Plan>) {
             })
             .collect();
         let mut active_bounds = Vec::with_capacity(active_ids.len());
-        let lower = refine_refs(&active_refs, &f.need, &mut pi, &ceiling, &mut active_bounds);
+        let lower = refine_refs(
+            &active_refs,
+            &f.need,
+            &mut pi,
+            &ceiling,
+            reach(premium),
+            &mut active_bounds,
+        );
         let gap = best.cost as i64 * SCALE - lower;
 
         let extra_ids: Vec<usize> = (0..f.sellers)
@@ -1676,11 +1717,11 @@ pub fn prepare_large(f: Large) -> (Market, Vec<i64>, Option<Plan>) {
     } else {
         let all_ids: Vec<usize> = (0..f.sellers).filter(|&id| f.has_row[id] != 0).collect();
         let all_sub = collect_subset(&f, &all_ids, &mut map);
-        let ceiling: Vec<_> = pi.iter().map(|p| p + 4 * SCALE).collect();
+        let ceiling: Vec<_> = pi.iter().map(|p| p + reach(0)).collect();
         let refs: Vec<(&Seller, &[Unit])> = (0..all_ids.len())
             .map(|li| (&all_sub.sellers[li], all_sub.stock.of(li)))
             .collect();
-        refine_refs(&refs, &f.need, &mut pi, &ceiling, &mut Vec::new());
+        refine_refs(&refs, &f.need, &mut pi, &ceiling, reach(0), &mut Vec::new());
         (0..all_ids.len())
             .map(|li| all_sub.shop(li, &mut row_buf, |_, rows| rows.len()))
             .collect()

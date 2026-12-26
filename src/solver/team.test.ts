@@ -203,7 +203,12 @@ describe('solver team', () => {
         },
         { signal: controller.signal, quantumMs: 0.2 },
       );
-      await expect(promise).rejects.toThrow('Aborted');
+      // `expect(promise).rejects` blocks Bun's event loop and can deadlock with busy workers.
+      const outcome = await promise.then(
+        () => 'solved',
+        (error: Error) => error.message,
+      );
+      expect(outcome).toBe('Aborted');
       await Promise.all(abortable.map((w) => w.terminate()));
       expect(abortedAt).toBe(true);
       expect(late).toBe(0);

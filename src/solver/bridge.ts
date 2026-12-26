@@ -88,13 +88,15 @@ export function solveMarket(
 ): boolean {
   const k = kernel();
   const ptr = k.allocate(words.length);
+  const lead = team && new Crew(team, () => k.memory.buffer);
   try {
     new Int32Array(k.memory.buffer, ptr, words.length).set(words);
     current = callbacks;
-    crew = team && new Crew(team, () => k.memory.buffer);
+    // Exact sub-cent prices are checked per plan on this thread (`solver/src/rounded.rs`).
+    crew = words[4] ? undefined : lead;
     return k.solve(ptr, words.length, start, deadline) === 1;
   } finally {
-    crew?.stop();
+    lead?.stop();
     crew = undefined;
     current = undefined;
     k.release(ptr, words.length);
@@ -308,21 +310,24 @@ function milp(
   starts: number,
   indices: number,
   values: number,
-  mapping: number,
-  penalty: number,
+  bought: number,
+  takes: number,
+  most: number,
   seconds: number,
 ): number {
   const { highs, incumbent, floor } = current!;
-  if (!highs) return 0;
+  if (!highs) return NaN;
   const { objectiveSense, variableType, modelStatus, solutionStatus, callbackType } = highs.constants;
   const buffer = instance!.memory.buffer;
-  const ids = new Int32Array(buffer, mapping, numCols);
+  const ends = new Int32Array(buffer, bought, numCols + 1);
+  const bundle = new Int32Array(buffer, takes, 2 * ends[numCols]!);
   const candidate = (solution: Float64Array) => {
     const pairs: number[] = [];
     for (let j = 0; j < numCols; j++) {
-      if (ids[j]! >= 0 && solution[j]! > 0.5) pairs.push(ids[j]!, Math.round(solution[j]!));
+      const units = Math.round(solution[j]!);
+      if (units > 0) for (let k = 2 * ends[j]!; k < 2 * ends[j + 1]!; k += 2) pairs.push(bundle[k]!, units * bundle[k + 1]!);
     }
-    incumbent(pairs);
+    if (pairs.length > 0) incumbent(pairs);
   };
   return highs.withModel(
     {
@@ -354,11 +359,11 @@ function milp(
         },
         [callbackType.mipLogging]: ({ data }) => {
           const bound = data.mip_dual_bound;
-          if (bound !== undefined && bound >= 0 && bound < penalty && (data.mip_primal_bound ?? Infinity) < penalty) floor(bound);
+          if (bound !== undefined && bound >= 0 && bound <= most) floor(bound);
         },
       });
       if (model.info.get('primal_solution_status') === solutionStatus.feasible) candidate(model.getSolution().colValue);
-      return Number(result.modelStatus === modelStatus.optimal);
+      return result.modelStatus === modelStatus.optimal ? Number(model.info.get('objective_function_value')) : NaN;
     },
   );
 }

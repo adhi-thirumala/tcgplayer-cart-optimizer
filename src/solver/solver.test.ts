@@ -245,6 +245,29 @@ describe('solveWith', () => {
     }),
   );
 
+  it('proves a market with a stray sub-cent listing without the general model', () => {
+    const requirements = [req('a', 1, [1]), req('b', 4, [2])];
+    // Rounded per order, $0.289 costs 29 cents a copy up to four copies.
+    const listings = [listing(1, 1, 0.125, 2), listing(2, 2, 0.289, 39), listing(3, 1, 0.2), listing(3, 2, 0.3, 4)];
+    const packed = packMarket({ requirements, listings, sellers: [seller(1), seller(2), seller(3)], options: DEFAULT_SOLVE_OPTIONS })!;
+    const track = tracker(packed, 30, () => undefined);
+    const plan = track.finish(runJob(undefined, track.job, track.accept));
+    expect(plan).toMatchObject({ status: 'optimal', total: 2.89 });
+  });
+
+  it.effect('rounds an order of sub-cent copies once, not per copy', () =>
+    Effect.gen(function* () {
+      // Seller 1: two copies at 12.5 cents are 25 cents, one is 13. Seller 2 charges 12 and 14.
+      const market = [listing(1, 1, 0.125, 2), listing(2, 1, 0.12), listing(2, 1, 0.14)];
+      const sellers = [seller(1), seller(2)];
+      const two = yield* solve([req('a', 2, [1])], market, sellers);
+      expect(two).toMatchObject({ status: 'optimal', total: 1.74 });
+      // Two sub-cent rows of one seller: 12.5 + 10.5 is 23 cents, though each alone rounds up.
+      const mixed = yield* solve([req('a', 1, [1]), req('b', 1, [2])], [listing(1, 1, 0.125), listing(1, 2, 0.105)], [seller(1)]);
+      expect(mixed).toMatchObject({ status: 'optimal', total: 1.72 });
+    }),
+  );
+
   it.effect('buys no more Direct copies of a SKU than Direct holds, across sellers', () =>
     Effect.gen(function* () {
       const direct = { direct: true, directStock: 2 };

@@ -338,7 +338,7 @@ impl Master {
 
 /// Credits move within this many cents of the initial ones, and each master
 /// solve within a trust box around the best credits so far.
-const WIDTH: f64 = 30.;
+const WIDTH: f64 = 500.;
 const TRUST: f64 = 1.0;
 /// Initial working sellers; the whole market is repriced every few rounds.
 const FOCUS: usize = 20;
@@ -388,6 +388,10 @@ fn column(
 /// Sellers outside the working set are priced every SWEEP rounds and at
 /// convergence; any with a negative reduced price joins. The returned credits
 /// maximize the whole-market bound among those swept points.
+///
+/// A package limit is one more demand, for `limit` packages: each order meets
+/// one, going without costs nothing, and its credit is what a package costs,
+/// negated.
 pub fn refine(
     m: &Market,
     init: &[i64],
@@ -395,13 +399,24 @@ pub fn refine(
     pricer: &mut Pricer,
     deadline: f64,
 ) -> (Vec<i64>, Vec<f64>, i64) {
-    let n = m.need.len();
     let s = SCALE as f64;
-    let hi: Vec<f64> = init.iter().map(|&p| p as f64 / s + WIDTH).collect();
-    let lo: Vec<f64> = init
+    let mut hi: Vec<f64> = init.iter().map(|&p| p as f64 / s + WIDTH).collect();
+    let mut lo: Vec<f64> = init
         .iter()
         .map(|&p| (p as f64 / s - WIDTH).max(0.))
         .collect();
+    let cards = m.need.len();
+    let mut init = init.to_vec();
+    let mut need = m.need.clone();
+    if m.limited() {
+        init.push(0);
+        need.push(m.limit);
+        hi.push(0.);
+        lo.push(-WIDTH);
+    }
+    let (init, need) = (&init[..], &need[..]);
+    let n = need.len();
+    let package = |pi: &[i64]| pi.get(cards).map_or(0, |&p| -p);
     let boxed = |c: &[i64], d: f64| -> (Vec<f64>, Vec<f64>) {
         (
             c.iter()
@@ -416,7 +431,7 @@ pub fn refine(
     };
     let mut delta = TRUST;
     let (mut blo, mut bhi) = boxed(init, delta);
-    let mut master = Master::new(&m.need, &blo, &bhi);
+    let mut master = Master::new(need, &blo, &bhi);
     let focus = ranked.len().min(FOCUS);
     let mut working: Vec<Working> = Vec::with_capacity(focus);
     let mut member = vec![false; m.shops.len()];
@@ -424,6 +439,7 @@ pub fn refine(
         .shops
         .iter()
         .map(|shop| {
+            let package = m.limited().then_some((cards, 1));
             shop.groups
                 .iter()
                 .map(|g| {
@@ -436,6 +452,7 @@ pub fn refine(
                             .min(m.need[g.req]) as i64,
                     )
                 })
+                .chain(package)
                 .collect()
         })
         .collect();
@@ -476,7 +493,7 @@ pub fn refine(
         }
         since += 1;
         let mut added = 0;
-        let mut bound: i64 = pi.iter().zip(&m.need).map(|(&p, &q)| p * q as i64).sum();
+        let mut bound: i64 = pi.iter().zip(need).map(|(&p, &q)| p * q as i64).sum();
         for k in 0..working.len() {
             let w = &mut working[k];
             let mu = (master.dual[n + k] * s).round() as i64;
@@ -492,8 +509,9 @@ pub fn refine(
                 }
             }
             let shop = &m.shops[w.shop];
-            let price = pricer.price_min(shop, w.shop, &pi, mu, &mut order);
-            let red = price.free.min(price.paid);
+            let fee = package(&pi);
+            let price = pricer.price_min(shop, w.shop, &pi, mu - fee, &mut order);
+            let red = price.free.min(price.paid) + fee;
             w.at.clear();
             w.at.extend_from_slice(&pi);
             w.price = red;
@@ -501,8 +519,15 @@ pub fn refine(
             if order.is_empty() || red >= mu || w.units.is_some() {
                 continue;
             }
-            let spend = red + order.iter().map(|&(r, u)| pi[r] * u as i64).sum::<i64>();
-            if shop.over == 0 && shop.target > 0 && spend >= 3 * i64::from(shop.target) * SCALE {
+            let spend = red - fee + order.iter().map(|&(r, u)| pi[r] * u as i64).sum::<i64>();
+            if m.limited() {
+                order.push((cards, 1));
+            }
+            if !m.limited()
+                && shop.over == 0
+                && shop.target > 0
+                && spend >= 3 * i64::from(shop.target) * SCALE
+            {
                 // Far above a free tier the threshold cannot bind: each unit
                 // simply costs its price, a bounded column per price level.
                 let a = master.len();
@@ -568,8 +593,9 @@ pub fn refine(
                         continue;
                     }
                 }
-                let price = pricer.price_min(shop, sh, &pi, 0, &mut order);
-                let red = price.free.min(price.paid);
+                let fee = package(&pi);
+                let price = pricer.price_min(shop, sh, &pi, -fee, &mut order);
+                let red = price.free.min(price.paid) + fee;
                 bound += red.min(0);
                 if red >= 0 {
                     if !pushed {
@@ -582,6 +608,9 @@ pub fn refine(
                 }
                 if order.is_empty() {
                     continue;
+                }
+                if m.limited() {
+                    order.push((cards, 1));
                 }
                 pending.push((sh, red, order.clone()));
             }
@@ -631,8 +660,13 @@ pub fn refine(
         if !master.optimize() {
             break;
         }
-        for (p, d) in pi.iter_mut().zip(&master.dual) {
-            *p = ((d * s).round() as i64).max(0);
+        for (r, (p, d)) in pi.iter_mut().zip(&master.dual).enumerate() {
+            let credit = (d * s).round() as i64;
+            *p = if r < cards {
+                credit.max(0)
+            } else {
+                credit.min(0)
+            };
         }
     }
     let mut usage = vec![0.; m.shops.len()];
@@ -654,5 +688,6 @@ pub fn refine(
         }
         usage[w.shop] += (spend / f64::from(m.shops[w.shop].target)).min(1.);
     }
+    best.truncate(cards);
     (best, usage, best_l)
 }

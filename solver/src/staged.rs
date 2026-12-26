@@ -73,6 +73,7 @@ impl WorkerState {
             best,
             work: std::mem::take(&mut self.work),
             floor: self.reported_floor,
+            truth: None,
         }
     }
 
@@ -127,16 +128,19 @@ impl WorkerState {
     pub fn stage_start(&mut self, words: &[i32], start: i32, deadline: f64, workers: usize) -> i32 {
         self.clear();
         let best = if start < 0 { i32::MAX } else { start };
+        if words[4] != 0 {
+            return i32::from(crate::run(words, start, deadline));
+        }
         let (market, init, seed) = match packed::parse(words) {
             packed::Parsed::Empty => {
                 host::report(&[], 0);
                 return DONE_PROVEN;
             }
-            packed::Parsed::General(market, raw) => {
+            packed::Parsed::General(market, _) => {
                 if now() >= deadline {
                     return DONE_UNPROVEN;
                 }
-                return i32::from(mip::solve(&market, &raw, deadline));
+                return i32::from(mip::solve(&market, &[], deadline));
             }
             packed::Parsed::Compact(compact) => prepare::prepare(compact),
             packed::Parsed::Large(large) => prepare::prepare_large(large),
@@ -175,7 +179,7 @@ impl WorkerState {
         rank.sort_unstable_by_key(|&s| (crate::reduced(p[s]), s));
         let first = crate::modes(&market, &rank, &p);
 
-        if workers > 1 && crate::candidates(&rank, &p, lower, state.best) > 60 {
+        if workers > 1 && crate::candidates(&market, &rank, &p, lower, state.best) > 60 {
             let count = team::eligible_prefixes(&first, state.best);
             if count > 0 {
                 let best = self.put_state(state);
@@ -214,7 +218,7 @@ impl WorkerState {
             self.clear();
             return DONE_PROVEN;
         }
-        if crate::candidates(&rank, &p, lower, state.best) <= 20 {
+        if crate::candidates(&market, &rank, &p, lower, state.best) <= 20 {
             let early_deadline = budget(30., deadline);
             match residual::prepare_tree(&market, &init, &p, &[], false, state.best) {
                 TreePrep::Done(true) if now() < early_deadline => {
@@ -490,16 +494,29 @@ impl WorkerState {
         self.stage_after_refine(best, deadline)
     }
 
-    /// Leader: run HiGHS MIP fallback if residual did not prove before `deadline`.
-    pub fn stage_finish_mip(&mut self, _best: i32, deadline: f64) -> i32 {
+    /// Leader: close the gap with HiGHS if residual did not prove the best plan.
+    pub fn stage_finish_mip(&mut self, best: i32, deadline: f64) -> i32 {
         if now() >= deadline {
             self.clear();
             return DONE_UNPROVEN;
         }
-        let proved = self
-            .market
-            .as_ref()
-            .is_some_and(|m| mip::solve(m, &[], deadline));
+        let mut state = self.take_state(best);
+        let proved = match (&self.market, &self.session) {
+            (Some(m), Some(sess)) => {
+                state.best = best.min(sess.best);
+                let credits = if sess.use_init_credits {
+                    &sess.init
+                } else {
+                    &sess.pi
+                };
+                let (p, floor) = (&sess.p, sess.floor);
+                let until = budget(300., deadline);
+                crate::settle(m, credits, p, &sess.usage, floor, &mut state, until).is_none_or(
+                    |low| mip::close(m, &[], credits, p, floor, low, state.best, deadline),
+                )
+            }
+            _ => false,
+        };
         self.clear();
         i32::from(proved)
     }
@@ -549,6 +566,7 @@ impl WorkerState {
             best,
             work: std::mem::take(&mut self.work),
             floor: 0,
+            truth: None,
         };
         allocate::solve_round(m, &self.modes[..=k], &mut state, deadline);
         self.work = state.work;
@@ -590,6 +608,7 @@ impl WorkerState {
             best,
             work: std::mem::take(&mut self.work),
             floor: 0,
+            truth: None,
         };
         let mut emitted = Vec::new();
         let ok = residual::search_chunk(
